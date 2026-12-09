@@ -1,0 +1,168 @@
+using System.ComponentModel;
+using System.ComponentModel.DataAnnotations;
+
+namespace QaaS.Common.Probes.ConfigurationObjects.Os;
+
+/// <summary>Specifies when the list of pod endpoints has passed.</summary>
+public enum EndpointSuccessMode
+{
+    /// <summary>Check all endpoints concurrently until all pass in the same round.</summary>
+    SameRound,
+
+    /// <summary>Stop polling each endpoint on its first success. Finish when every endpoint has passed.</summary>
+    Independent,
+}
+
+/// <summary>Shared OpenShift settings and endpoints to check after authentication.</summary>
+public record OsPodEndpointHealthConfig : OsProbeConfig
+{
+    [
+        Required,
+        MinLength(1),
+        CustomValidation(typeof(PodEndpointValidation), nameof(PodEndpointValidation.Entries)),
+        Description("One or more pod endpoints to check using the shared OpenShift connection.")
+    ]
+    public PodEndpointConfig[]? Probes { get; set; }
+
+    /// <summary>Defaults to <see cref="EndpointSuccessMode.SameRound"/>. Use
+    /// <see cref="EndpointSuccessMode.Independent"/> when endpoints may become healthy at different times.</summary>
+    [
+        EnumDataType(typeof(EndpointSuccessMode)),
+        DefaultValue(EndpointSuccessMode.SameRound),
+        Description(
+            $"{nameof(EndpointSuccessMode.SameRound)} (default) requires all endpoints to pass in one round, using the shortest deadline and longest interval. "
+                + $"{nameof(EndpointSuccessMode.Independent)} polls each endpoint on its own schedule until its first success. Both modes require every endpoint to pass."
+        )
+    ]
+    public EndpointSuccessMode SuccessMode { get; set; } = EndpointSuccessMode.SameRound;
+}
+
+/// <summary>A pod endpoint and its polling budget.</summary>
+public record PodEndpointConfig
+{
+    /// <summary>Name of the target pod in <see cref="Openshift.Namespace"/>.</summary>
+    [
+        Required,
+        Description(
+            $"Name of the pod in {nameof(OsProbeConfig.Openshift)}.{nameof(Openshift.Namespace)}."
+        )
+    ]
+    public string? PodName { get; set; }
+
+    [Description("Optional application container to verify. All containers share the pod IP.")]
+    public string? ContainerName { get; set; }
+
+    [Required, Description("Configure exactly one endpoint, Http or Tcp.")]
+    public PodEndpointScheme? Scheme { get; set; }
+
+    [
+        Range(1, int.MaxValue),
+        DefaultValue(60),
+        Description(
+            "Polling deadline in seconds after authentication. SameRound uses the shortest deadline."
+        )
+    ]
+    public int TimeoutSeconds { get; set; } = 60;
+
+    [
+        Range(1, int.MaxValue),
+        DefaultValue(1),
+        Description(
+            "Seconds allowed for one HTTP request or TCP connection, bounded by the polling deadline."
+        )
+    ]
+    public int RequestTimeoutSeconds { get; set; } = 1;
+
+    [
+        Range(1, int.MaxValue),
+        DefaultValue(1000),
+        Description(
+            "Delay in milliseconds between unsuccessful attempts. SameRound uses the longest interval."
+        )
+    ]
+    public int PollIntervalMs { get; set; } = 1000;
+}
+
+/// <summary>Selects the HTTP or TCP settings used for a single check.</summary>
+[CustomValidation(typeof(PodEndpointValidation), nameof(PodEndpointValidation.Scheme))]
+public record PodEndpointScheme
+{
+    [Description("Send an HTTP GET to the pod IP. Enable UseTls for HTTPS.")]
+    public HttpPodEndpoint? Http { get; set; }
+
+    [Description("Open a TCP connection to the pod IP. A successful connect passes the check.")]
+    public TcpPodEndpoint? Tcp { get; set; }
+}
+
+/// <summary>Port shared by both pod endpoint protocols.</summary>
+public abstract record PodEndpointPort
+{
+    [Required, Range(1, 65535), Description("Numeric port on the pod IP, from 1 to 65535.")]
+    public int Port { get; set; }
+}
+
+/// <summary>Checks the HTTP response status without following redirects.</summary>
+public record HttpPodEndpoint : PodEndpointPort
+{
+    [
+        DefaultValue(false),
+        Description("Use HTTPS and validate the application certificate for the pod IP.")
+    ]
+    public bool UseTls { get; set; }
+
+    [
+        DefaultValue("/"),
+        CustomValidation(typeof(PodEndpointValidation), nameof(PodEndpointValidation.Path)),
+        Description("HTTP request path and optional query string. Defaults to /.")
+    ]
+    public string? Path { get; set; }
+
+    [
+        MinLength(1),
+        CustomValidation(typeof(PodEndpointValidation), nameof(PodEndpointValidation.StatusCodes)),
+        Description(
+            "HTTP response codes (100–599) that pass. Omit to accept any 2xx. An explicit list replaces this range."
+        )
+    ]
+    public int[]? ExpectedStatusCodes { get; set; }
+}
+
+/// <summary>Checks whether Runner can connect to the configured TCP port.</summary>
+public record TcpPodEndpoint : PodEndpointPort;
+
+/// <summary>Checks configuration rules that cannot be expressed with standard range or required attributes.</summary>
+public static class PodEndpointValidation
+{
+    /// <summary>Reject empty entries in the endpoint list.</summary>
+    public static ValidationResult? Entries(PodEndpointConfig[]? entries) =>
+        entries?.Any(entry => entry == null) == true
+            ? new ValidationResult("Every Probes entry must specify a pod endpoint.")
+            : ValidationResult.Success;
+
+    /// <summary>Require exactly one protocol.</summary>
+    public static ValidationResult? Scheme(PodEndpointScheme scheme) =>
+        (scheme.Http == null) == (scheme.Tcp == null)
+            ? new ValidationResult("Specify exactly one of Scheme.Http or Scheme.Tcp.")
+            : ValidationResult.Success;
+
+    /// <summary>Keep HTTP requests relative to the selected pod IP.</summary>
+    public static ValidationResult? Path(string? path) =>
+        path != null
+        && (
+            !path.StartsWith('/')
+            || path.StartsWith("//", StringComparison.Ordinal)
+            || path.Contains('\\')
+            || path.Contains('#')
+            || path.Any(char.IsControl)
+        )
+            ? new ValidationResult("Path must start with / and may include a query string.")
+            : ValidationResult.Success;
+
+    /// <summary>Require valid HTTP status codes when overriding the 2xx default.</summary>
+    public static ValidationResult? StatusCodes(int[]? codes) =>
+        codes?.Any(code => code is < 100 or > 599) == true
+            ? new ValidationResult(
+                "ExpectedStatusCodes must contain HTTP codes between 100 and 599."
+            )
+            : ValidationResult.Success;
+}

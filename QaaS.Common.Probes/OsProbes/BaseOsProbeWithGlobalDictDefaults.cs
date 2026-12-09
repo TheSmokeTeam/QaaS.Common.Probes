@@ -21,18 +21,10 @@ public abstract class BaseOsProbeWithGlobalDict<TOsProbeConfig>
 
     [ExcludeFromCodeCoverage]
     protected virtual Kubernetes CreateConnection()
-    {
-        var k8SClient = OpenshiftAuthentication.CreateKubernetesClient(Configuration.Openshift!.Cluster!,
-            Configuration.Openshift.Username!, Configuration.Openshift.Password!,
-            Configuration.Openshift.AllowInvalidServerCertificates);
-        return k8SClient;
-    }
+        => OpenshiftAuthentication.CreateKubernetesClient(Configuration.Openshift!);
 
     public override void Run(IImmutableList<SessionData> sessionDataList, IImmutableList<DataSource> dataSourceList)
-    {
-        Kubernetes = CreateConnection();
-        RunOsProbe();
-    }
+        => OsProbeConnection.Run(ref Kubernetes, CreateConnection, RunOsProbe);
 
     protected override IReadOnlyList<string> GetConfigurationDefaultsAliasPath()
         => BuildGlobalDictionaryAliasPath("Os", "Defaults");

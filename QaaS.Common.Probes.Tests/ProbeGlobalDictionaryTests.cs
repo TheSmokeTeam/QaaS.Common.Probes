@@ -157,8 +157,9 @@ public class ProbeGlobalDictionaryTests
             Has.Some.Contains("required").IgnoreCase);
     }
 
-    [Test]
-    public void OsScaleRecovery_ShouldRestorePreviousReplicaCountFromGlobalDict()
+    [TestCase(true)]
+    [TestCase(false)]
+    public void OsScaleRecovery_PublishesPreviousReplicaCountOnlyAfterConvergence(bool converges)
     {
         using var server = new TestHttpServer();
         server.EnqueueJsonResponse(
@@ -200,14 +201,14 @@ public class ProbeGlobalDictionaryTests
         server.EnqueueJsonResponse(
             "GET",
             "/apis/apps/v1/namespaces/namespace/deployments/deployment-a",
-            """
+            $$"""
             {
               "apiVersion": "apps/v1",
               "kind": "Deployment",
               "metadata": { "name": "deployment-a", "generation": 7 },
               "spec": { "replicas": 2 },
               "status": {
-                "observedGeneration": 7,
+                "observedGeneration": {{(converges ? 7 : 6)}},
                 "replicas": 2,
                 "availableReplicas": 2,
                 "updatedReplicas": 2,
@@ -227,14 +228,15 @@ public class ProbeGlobalDictionaryTests
                 ReplicaSetName = "deployment-a",
                 DesiredNumberOfPods = 2,
                 IntervalBetweenDesiredStateChecksMs = 0,
-                TimeoutWaitForDesiredStateSeconds = 1
+                TimeoutWaitForDesiredStateSeconds = 0
             }
         };
         writer.SetClient(server.CreateKubernetesClient());
 
         using (EnterProbeExecutionScope("session-a", "scale-down"))
         {
-            writer.InvokeRunOsProbe();
+            if (converges) writer.InvokeRunOsProbe();
+            else Assert.Throws<TimeoutException>(() => writer.InvokeRunOsProbe());
         }
 
         var reader = new OsScaleDeploymentPods { Context = context };
@@ -248,7 +250,7 @@ public class ProbeGlobalDictionaryTests
             }));
         }
 
-        Assert.That(reader.Configuration.DesiredNumberOfPods, Is.EqualTo(5));
+        Assert.That(reader.Configuration.DesiredNumberOfPods, Is.EqualTo(converges ? 5 : 0));
     }
 
     [Test]
@@ -372,6 +374,26 @@ public class ProbeGlobalDictionaryTests
         connectionFactoryMock.Setup(factory => factory.CreateConnectionAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(connectionMock.Object);
         return connectionFactoryMock;
+    }
+
+    [Test]
+    public void OsPodEndpointHealth_ReadsOpenShiftDefaultsAndPreservesScaleConfiguration()
+    {
+        var context = CreateContext("health-execution", "health-case");
+        var settings = CreateOpenshiftConfig();
+        using var writer = new OsScaleDeploymentPods { Context = context };
+        LoadDefaults(context, "session", "scale", writer, new OsScalePodsProbeConfig
+        {
+            UseGlobalDict = true, Openshift = settings, ReplicaSetName = "orders", DesiredNumberOfPods = 3
+        });
+        using var health = new OsPodEndpointHealth { Context = context };
+        LoadDefaults(context, "session", "health", health, new { UseGlobalDict = true, Probes = new[] { new { PodName = "orders-0", Scheme = new { Tcp = new { Port = 80 } } } } });
+        Assert.That(health.Configuration.Openshift, Is.EqualTo(settings));
+
+        using var reader = new OsScaleDeploymentPods { Context = context };
+        LoadDefaults(context, "session", "next-scale", reader, new { UseGlobalDict = true });
+        Assert.That(reader.Configuration.ReplicaSetName, Is.EqualTo("orders"));
+        Assert.That(reader.Configuration.DesiredNumberOfPods, Is.EqualTo(3));
     }
 
     private static InternalContext CreateContext(string executionId, string caseName)
