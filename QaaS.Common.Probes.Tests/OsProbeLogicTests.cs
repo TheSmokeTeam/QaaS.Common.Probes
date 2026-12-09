@@ -31,6 +31,7 @@ public class OsProbeLogicTests
         public int UpdateReplicaSetCalls { get; private set; }
         public int AvailabilityChecks { get; private set; }
         public long? CurrentGeneration { get; private set; }
+        public OsUpdatePodsProbeConfig? ConfigurationAfterUpdate { get; init; }
 
         public TestableRunLoopProbe(IEnumerable<bool> availabilityDecisions, IEnumerable<long?>? observedGenerations = null)
         {
@@ -65,6 +66,8 @@ public class OsProbeLogicTests
         {
             UpdateReplicaSetCalls++;
             CurrentGeneration = (CurrentGeneration ?? 0) + 1;
+            if (ConfigurationAfterUpdate != null)
+                Configuration = ConfigurationAfterUpdate;
             return replicaSet;
         }
     }
@@ -252,22 +255,27 @@ public class OsProbeLogicTests
         Assert.That(probe.AvailabilityChecks, Is.EqualTo(1));
     }
 
-    [Test]
-    public void TestRunLoop_WhenTimeoutReached_ShouldThrowTimeoutException()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void TestRunLoop_WhenTimeoutReached_ShouldReportCurrentConfiguration(bool replaceConfiguration)
     {
         // Arrange
+        var original = CreateBaseConfig("replica-set-a") with
+        {
+            IntervalBetweenDesiredStateChecksMs = 0,
+            TimeoutWaitForDesiredStateSeconds = 0
+        };
+        var replacement = original with { ReplicaSetName = "replica-set-b" };
         var probe = new TestableRunLoopProbe([false, false, false])
         {
-            Configuration = CreateBaseConfig("replica-set-a") with
-            {
-                IntervalBetweenDesiredStateChecksMs = 0,
-                TimeoutWaitForDesiredStateSeconds = 0
-            },
+            Configuration = original,
+            ConfigurationAfterUpdate = replaceConfiguration ? replacement : null,
             Context = Globals.Context
         };
 
         // Act + Assert
-        Assert.Throws<TimeoutException>(() => probe.InvokeRunOsProbe());
+        var error = Assert.Throws<TimeoutException>(() => probe.InvokeRunOsProbe());
+        Assert.That(error!.Message, Does.Contain(replaceConfiguration ? replacement.ReplicaSetName : original.ReplicaSetName));
         Assert.That(probe.UpdateReplicaSetCalls, Is.EqualTo(1));
         Assert.That(probe.AvailabilityChecks, Is.EqualTo(1));
     }

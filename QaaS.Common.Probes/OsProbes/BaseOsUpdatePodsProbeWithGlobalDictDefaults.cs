@@ -1,6 +1,6 @@
-using System.Diagnostics;
-using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Configuration;
 using QaaS.Common.Probes.ConfigurationObjects.Os;
+using QaaS.Common.Probes.Infrastructure.ProbeGlobalDict;
 
 namespace QaaS.Common.Probes.OsProbes;
 
@@ -15,22 +15,8 @@ public abstract class BaseOsUpdatePodsProbeWithGlobalDict<TOsUpdatePodsProbeConf
 {
     protected override void RunOsProbe()
     {
-        Context.Logger.LogInformation("Running probe to update {ReplicaSetName} ReplicaSet",
-            Configuration.ReplicaSetName);
-        var replicaSet = ReadReplicaSet();
-        var recoveryConfigurationPatch = BuildRecoveryConfigurationPatch(replicaSet);
-
-        replicaSet = UpdateReplicaSet(replicaSet);
-        var desiredGeneration = GetReplicaSetGeneration(replicaSet);
-        Context.Logger.LogInformation("Updated ReplicaSet, waiting for ReplicaSet to reach desired state");
-        if (!WaitForReplicaCountToReachDesiredState(replicaSet,
-            Configuration.IntervalBetweenDesiredStateChecksMs,
-            Configuration.TimeoutWaitForDesiredStateSeconds,
-            desiredGeneration))
-        {
-            throw new TimeoutException(
-                $"ReplicaSet '{Configuration.ReplicaSetName}' did not reach the desired state within {Configuration.TimeoutWaitForDesiredStateSeconds} seconds.");
-        }
+        var recoveryConfigurationPatch = WorkloadRollout.UpdateAndWait(this, ReadReplicaSet, UpdateReplicaSet,
+            GetReplicaSetGeneration, GetObservedGeneration, IsReplicaSetAvailable, BuildRecoveryConfigurationPatch);
 
         // Recovery payloads are written only after the mutation converges so later probes never restore a half-applied state.
         // The alias path is computed lazily so legacy direct Run() tests keep working when global-dictionary support is disabled.
@@ -44,45 +30,6 @@ public abstract class BaseOsUpdatePodsProbeWithGlobalDict<TOsUpdatePodsProbeConf
         }
     }
 
-    private bool WaitForReplicaCountToReachDesiredState(TReplicaSet replicaSet,
-        int milliSecondsTimeOutBetweenChecks,
-        int maximumTimeOutSeconds,
-        long? desiredGeneration)
-    {
-        var stopWatch = new Stopwatch();
-        stopWatch.Start();
-        Thread.Sleep(milliSecondsTimeOutBetweenChecks);
-        replicaSet = ReadReplicaSet();
-
-        while (!HasReplicaSetReachedDesiredState(replicaSet, desiredGeneration))
-        {
-            if (stopWatch.ElapsedMilliseconds >= maximumTimeOutSeconds * 1000)
-            {
-                Context.Logger.LogError(
-                    "ReplicaSet {ReplicaSetName} has not finished updating before timeout of" +
-                    " {SecondsTimeout} seconds was reached",
-                    Configuration.ReplicaSetName, maximumTimeOutSeconds);
-                return false;
-            }
-
-            Thread.Sleep(milliSecondsTimeOutBetweenChecks);
-
-            replicaSet = ReadReplicaSet();
-        }
-
-        Context.Logger.LogInformation("Finished updating ReplicaSet {ReplicaSetName} in " +
-                                      "{NumberOfMillisecondsItTookToScale} milliseconds successfully",
-            Configuration.ReplicaSetName, stopWatch.ElapsedMilliseconds);
-        return true;
-    }
-
-    private bool HasReplicaSetReachedDesiredState(TReplicaSet replicaSet, long? desiredGeneration)
-    {
-        var observedGeneration = GetObservedGeneration(replicaSet);
-        return (desiredGeneration == null || observedGeneration == null || observedGeneration >= desiredGeneration) &&
-               IsReplicaSetAvailable(replicaSet);
-    }
-
     protected abstract bool IsReplicaSetAvailable(TReplicaSet replicaSet);
 
     protected abstract long? GetReplicaSetGeneration(TReplicaSet replicaSet);
@@ -92,6 +39,24 @@ public abstract class BaseOsUpdatePodsProbeWithGlobalDict<TOsUpdatePodsProbeConf
     protected abstract TReplicaSet ReadReplicaSet();
 
     protected abstract TReplicaSet UpdateReplicaSet(TReplicaSet replicaSet);
+
+    /// <summary>Read a recovery patch only when the local configuration identifies its workload and target.</summary>
+    private protected IEnumerable<ProbeGlobalDictReadRequest> ReadRecovery(IConfiguration local, string operation,
+        string kind, RecoveryTarget target = RecoveryTarget.Workload)
+    {
+        var name = local[nameof(OsUpdatePodsProbeConfig.ReplicaSetName)];
+        var container = target == RecoveryTarget.Workload ? null : local[nameof(OsChangeEnvVarsConfig.ContainerName)];
+        if (string.IsNullOrWhiteSpace(name) || (target == RecoveryTarget.NamedContainer && string.IsNullOrWhiteSpace(container)))
+            yield break;
+
+        var alias = target == RecoveryTarget.Workload
+            ? RecoveryPath(operation, kind, name)
+            : RecoveryPath(operation, kind, name, container ?? "__all__");
+        yield return new ProbeGlobalDictReadRequest("recovery", alias);
+    }
+
+    private protected IReadOnlyList<string> RecoveryPath(string operation, string kind, string name, params string[] container)
+        => BuildGlobalDictionaryAliasPath(["Os", "Recovery", operation, kind, name, .. container]);
 
     /// <summary>
     /// Builds the sparse configuration patch that can later restore the current replica set.
@@ -103,3 +68,5 @@ public abstract class BaseOsUpdatePodsProbeWithGlobalDict<TOsUpdatePodsProbeConf
     /// </summary>
     protected virtual IReadOnlyList<string> GetRecoveryAliasPath() => [];
 }
+
+internal enum RecoveryTarget { Workload, NamedContainer, OptionalContainer }

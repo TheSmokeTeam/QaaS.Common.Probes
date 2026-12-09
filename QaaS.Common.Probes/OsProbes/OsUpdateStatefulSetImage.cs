@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Configuration;
-using k8s;
 using k8s.Models;
 using QaaS.Common.Probes.ConfigurationObjects.Os;
 using QaaS.Common.Probes.Extensions;
@@ -16,16 +15,7 @@ public class OsUpdateStatefulSetImage
 {
     protected override IEnumerable<ProbeGlobalDictReadRequest> GetAdditionalGlobalDictionaryReadRequests(
         IConfiguration localConfiguration)
-    {
-        var replicaSetName = localConfiguration[nameof(OsUpdateImageProbeConfig.ReplicaSetName)];
-        var containerName = localConfiguration[nameof(OsUpdateImageProbeConfig.ContainerName)];
-        if (!string.IsNullOrWhiteSpace(replicaSetName) && !string.IsNullOrWhiteSpace(containerName))
-        {
-            yield return new ProbeGlobalDictReadRequest("recovery",
-                BuildGlobalDictionaryAliasPath("Os", "Recovery", "Image", "StatefulSet", replicaSetName,
-                    containerName));
-        }
-    }
+        => ReadRecovery(localConfiguration, "Image", WorkloadKind, RecoveryTarget.NamedContainer);
 
     protected override V1StatefulSet UpdateReplicaSet(V1StatefulSet replicaSet)
     {
@@ -33,24 +23,13 @@ public class OsUpdateStatefulSetImage
             replicaSet.Spec.Template.UpdateReplicaSetImage(Configuration.ContainerName!,
                 Configuration.ReplicaSetName!, Configuration.DesiredImage!);
 
-        return Kubernetes.ReplaceNamespacedStatefulSet(replicaSet, Configuration.ReplicaSetName,
-            Configuration.Openshift!.Namespace);
+        return ReplaceWorkload(replicaSet);
     }
 
     protected override object? BuildRecoveryConfigurationPatch(V1StatefulSet replicaSet)
-    {
-        var container = replicaSet.Spec.Template.Spec.Containers
-            .SingleOrDefault(existingContainer => existingContainer.Name == Configuration.ContainerName);
-        return container == null
-            ? null
-            : new
-            {
-                ContainerName = container.Name,
-                DesiredImage = container.Image
-            };
-    }
+        => replicaSet.Spec.Template.CaptureImage(Configuration.ContainerName);
 
     protected override IReadOnlyList<string> GetRecoveryAliasPath()
-        => BuildGlobalDictionaryAliasPath("Os", "Recovery", "Image", "StatefulSet", Configuration.ReplicaSetName!,
+        => RecoveryPath("Image", WorkloadKind, Configuration.ReplicaSetName!,
             Configuration.ContainerName!);
 }

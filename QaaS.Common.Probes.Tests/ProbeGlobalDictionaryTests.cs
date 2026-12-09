@@ -157,8 +157,9 @@ public class ProbeGlobalDictionaryTests
             Has.Some.Contains("required").IgnoreCase);
     }
 
-    [Test]
-    public void OsScaleRecovery_ShouldRestorePreviousReplicaCountFromGlobalDict()
+    [TestCase(true)]
+    [TestCase(false)]
+    public void OsScaleRecovery_PublishesPreviousReplicaCountOnlyAfterConvergence(bool converges)
     {
         using var server = new TestHttpServer();
         server.EnqueueJsonResponse(
@@ -200,14 +201,14 @@ public class ProbeGlobalDictionaryTests
         server.EnqueueJsonResponse(
             "GET",
             "/apis/apps/v1/namespaces/namespace/deployments/deployment-a",
-            """
+            $$"""
             {
               "apiVersion": "apps/v1",
               "kind": "Deployment",
               "metadata": { "name": "deployment-a", "generation": 7 },
               "spec": { "replicas": 2 },
               "status": {
-                "observedGeneration": 7,
+                "observedGeneration": {{(converges ? 7 : 6)}},
                 "replicas": 2,
                 "availableReplicas": 2,
                 "updatedReplicas": 2,
@@ -227,14 +228,15 @@ public class ProbeGlobalDictionaryTests
                 ReplicaSetName = "deployment-a",
                 DesiredNumberOfPods = 2,
                 IntervalBetweenDesiredStateChecksMs = 0,
-                TimeoutWaitForDesiredStateSeconds = 1
+                TimeoutWaitForDesiredStateSeconds = 0
             }
         };
         writer.SetClient(server.CreateKubernetesClient());
 
         using (EnterProbeExecutionScope("session-a", "scale-down"))
         {
-            writer.InvokeRunOsProbe();
+            if (converges) writer.InvokeRunOsProbe();
+            else Assert.Throws<TimeoutException>(() => writer.InvokeRunOsProbe());
         }
 
         var reader = new OsScaleDeploymentPods { Context = context };
@@ -248,7 +250,7 @@ public class ProbeGlobalDictionaryTests
             }));
         }
 
-        Assert.That(reader.Configuration.DesiredNumberOfPods, Is.EqualTo(5));
+        Assert.That(reader.Configuration.DesiredNumberOfPods, Is.EqualTo(converges ? 5 : 0));
     }
 
     [Test]

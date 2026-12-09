@@ -149,4 +149,102 @@ public static class ReplicaSetUpdateExtensions
         template.Metadata.Annotations[LastMutationAnnotation] = Guid.NewGuid().ToString("N");
         return template;
     }
+
+    internal static object? CaptureEnvironment(IList<V1Container> containers, string? containerName)
+    {
+        var targetContainers = string.IsNullOrWhiteSpace(containerName)
+            ? containers.ToArray()
+            : containers.Where(container => container.Name == containerName).ToArray();
+        if (targetContainers.Length == 0)
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(containerName) && targetContainers.Length > 1)
+        {
+            return new
+            {
+                ContainerEnvVarsToUpdate = targetContainers.ToDictionary(container => container.Name,
+                    container => (container.Env ?? [])
+                        .ToDictionary(environmentVariable => environmentVariable.Name,
+                            environmentVariable => environmentVariable.Value)),
+                EnvVarsToRemove = Array.Empty<string>()
+            };
+        }
+
+        var targetContainer = targetContainers[0];
+        return new
+        {
+            ContainerName = targetContainer.Name,
+            EnvVarsToUpdate = (targetContainer.Env ?? [])
+                .ToDictionary(environmentVariable => environmentVariable.Name,
+                    environmentVariable => environmentVariable.Value),
+            EnvVarsToRemove = Array.Empty<string>()
+        };
+    }
+
+    internal static void UpdateEnvironment(this V1PodTemplateSpec template, OsChangeEnvVarsConfig config)
+    {
+        if (config.ContainerEnvVarsToUpdate is { Count: > 0 })
+        {
+            RestoreReplicaSetEnvVars(template.Spec.Containers,
+                config.ContainerEnvVarsToUpdate);
+        }
+        else
+        {
+            ChangeReplicaSetEnvVars(
+                template.Spec.Containers, config.EnvVarsToUpdate, config.EnvVarsToRemove,
+                config.ContainerName);
+        }
+        template.TouchReplicaSetTemplate();
+    }
+
+    internal static object? CaptureImage(this V1PodTemplateSpec template, string? containerName)
+    {
+        var container = template.Spec.Containers
+            .SingleOrDefault(existingContainer => existingContainer.Name == containerName);
+        return container == null
+            ? null
+            : new
+            {
+                ContainerName = container.Name,
+                DesiredImage = container.Image
+            };
+    }
+
+    internal static object? CaptureResources(this V1PodTemplateSpec template, string? containerName)
+    {
+        var container = template.Spec.Containers
+            .SingleOrDefault(existingContainer => existingContainer.Name == containerName);
+        return container == null
+            ? null
+            : new
+            {
+                ContainerName = container.Name,
+                DesiredResources = ToConfigurationResources(container.Resources)
+            };
+    }
+
+    private static Resources ToConfigurationResources(V1ResourceRequirements? resourceRequirements)
+    {
+        return new Resources
+        {
+            Limits = ToResourceUnit(resourceRequirements?.Limits),
+            Requests = ToResourceUnit(resourceRequirements?.Requests)
+        };
+    }
+
+    private static ResourceUnit? ToResourceUnit(IDictionary<string, ResourceQuantity>? resourceDictionary)
+    {
+        if (resourceDictionary == null || resourceDictionary.Count == 0)
+        {
+            return null;
+        }
+
+        return new ResourceUnit
+        {
+            Cpu = GetQuantity(resourceDictionary, Cpu),
+            Memory = GetQuantity(resourceDictionary, Memory)
+        };
+    }
 }

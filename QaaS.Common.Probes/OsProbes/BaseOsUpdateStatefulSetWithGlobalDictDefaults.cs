@@ -1,6 +1,5 @@
 using k8s;
 using k8s.Models;
-using Microsoft.Extensions.Logging;
 using QaaS.Common.Probes.ConfigurationObjects.Os;
 
 namespace QaaS.Common.Probes.OsProbes;
@@ -12,21 +11,10 @@ public abstract class BaseOsUpdateStatefulSetWithGlobalDict<TOsUpdatePodsProbeCo
     : BaseOsUpdatePodsProbeWithGlobalDict<TOsUpdatePodsProbeConfig, V1StatefulSet>
     where TOsUpdatePodsProbeConfig : OsUpdatePodsProbeConfig, new()
 {
-    protected override bool IsReplicaSetAvailable(V1StatefulSet replicaSet)
-    {
-        Context.Logger.LogDebug(
-            "Checking StatefulSet {StatefulSetName} availability, currently it has " +
-            "{NumberOfReadyPodsInStatefulSet} ready pods" +
-            " and {NumberOfReplicasInStatus} pods in status",
-            Configuration.ReplicaSetName,
-            replicaSet.Status.ReadyReplicas ?? 0,
-            replicaSet.Status.Replicas);
+    private protected const string WorkloadKind = "StatefulSet";
 
-        return (replicaSet.Status.ReadyReplicas ?? 0) == replicaSet.Status.Replicas &&
-               (replicaSet.Spec.Replicas ?? 0) == replicaSet.Status.Replicas &&
-               (replicaSet.Status.ReadyReplicas ?? 0) == replicaSet.Status.Replicas &&
-               (replicaSet.Status.UpdatedReplicas ?? 0) == (replicaSet.Spec.Replicas ?? 0);
-    }
+    protected override bool IsReplicaSetAvailable(V1StatefulSet replicaSet)
+        => WorkloadRollout.IsAvailable(replicaSet, Context.Logger, Configuration.ReplicaSetName);
 
     protected override long? GetReplicaSetGeneration(V1StatefulSet replicaSet) => replicaSet.Metadata?.Generation;
 
@@ -37,4 +25,7 @@ public abstract class BaseOsUpdateStatefulSetWithGlobalDict<TOsUpdatePodsProbeCo
         return Kubernetes.ReadNamespacedStatefulSet(Configuration.ReplicaSetName,
             Configuration.Openshift!.Namespace);
     }
+
+    private protected V1StatefulSet ReplaceWorkload(V1StatefulSet workload) =>
+        Kubernetes.ReplaceNamespacedStatefulSet(workload, Configuration.ReplicaSetName, Configuration.Openshift!.Namespace);
 }

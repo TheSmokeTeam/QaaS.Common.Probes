@@ -16,23 +16,25 @@ public abstract class BaseOsProbe<TOsProbeConfig> : BaseProbe<TOsProbeConfig>, I
 
     [ExcludeFromCodeCoverage]
     protected virtual Kubernetes CreateConnection()
-    {
-        var k8SClient = OpenshiftAuthentication.CreateKubernetesClient(Configuration.Openshift!.Cluster!,
-            Configuration.Openshift.Username!, Configuration.Openshift.Password!,
-            Configuration.Openshift.AllowInvalidServerCertificates);
-        return k8SClient;
-    }
+        => OpenshiftAuthentication.CreateKubernetesClient(Configuration.Openshift!);
 
     public override void Run(IImmutableList<SessionData> sessionDataList, IImmutableList<DataSource> dataSourceList)
-    {
-        Kubernetes = CreateConnection();
-        RunOsProbe();
-    }
+        => OsProbeConnection.Run(ref Kubernetes, CreateConnection, RunOsProbe);
 
     protected abstract void RunOsProbe();
 
     public void Dispose()
     {
         Kubernetes?.Dispose();
+    }
+}
+
+internal static class OsProbeConnection
+{
+    // Keep the connection on the probe so its overrides and IDisposable share the same client.
+    internal static void Run(ref Kubernetes? client, Func<Kubernetes> connect, Action run)
+    {
+        client = connect();
+        run();
     }
 }

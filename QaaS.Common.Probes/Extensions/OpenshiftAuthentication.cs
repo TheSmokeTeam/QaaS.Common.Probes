@@ -4,6 +4,7 @@ using System.Text;
 using k8s;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using QaaS.Common.Probes.ConfigurationObjects.Os;
 
 namespace QaaS.Common.Probes.Extensions;
 
@@ -12,6 +13,9 @@ namespace QaaS.Common.Probes.Extensions;
 /// </summary>
 public static class OpenshiftAuthentication
 {
+    internal static Kubernetes CreateKubernetesClient(Openshift settings) =>
+        CreateKubernetesClient(settings.Cluster!, settings.Username!, settings.Password!, settings.AllowInvalidServerCertificates);
+
     /// <summary>
     /// Get the authorization endpoint of the Openshift cluster.
     /// This endpoint leads to the cluster's required url through which the access token of a user is generated.
