@@ -14,6 +14,7 @@ Composable .NET probes for QaaS workflow setup and environment data/state manipu
 - [Functionalities](#functionalities)
 - [Protocol Support](#protocol-support)
 - [Quick Start](#quick-start)
+- [Pod HTTP health checks](#pod-http-health-checks)
 - [Build and Test](#build-and-test)
 - [Documentation](#documentation)
 
@@ -66,6 +67,78 @@ Update package:
 dotnet add package QaaS.Common.Probes --version 1.0.0-alpha.2
 dotnet restore
 ```
+
+## Pod HTTP health checks
+
+`KubernetesPodHttpHealth` polls the HTTP liveness or readiness endpoints declared on a named pod.
+It uses the same OpenShift OAuth login and `Openshift.Namespace` settings as the other OS probes.
+The OpenShift user needs permission to get the pod. Runner must also be able to reach its pod IP
+and the configured application ports. A Service, ingress, or published port is unnecessary.
+
+```yaml
+Sessions:
+  - Name: VerifyApi
+    Probes:
+      - Name: WaitForApiHealth
+        Probe: KubernetesPodHttpHealth
+        ProbeConfiguration:
+          Openshift:
+            Cluster: https://api.example.test:6443
+            Namespace: payments
+            Username: <openshift-user>
+            Password: <openshift-password>
+            AllowInvalidServerCertificates: false
+          PodName: payments-api-0
+          ContainerName: api
+          Check: Both
+          TimeoutSeconds: 60
+          PollIntervalMs: 1000
+```
+
+Supply credentials through your normal QaaS configuration or set `UseGlobalDict: true` to
+consume existing OS defaults. The health check preserves the session's saved defaults.
+Omit `ContainerName` for a
+single-container pod. Choose `Liveness`, `Readiness`, or `Both` (default). A single mode
+requires only its own `httpGet` definition. In `Both` mode, both requests must return HTTP
+200–399 in the same polling attempt. Redirect responses count by status and are never followed.
+These are direct measurements from Runner; kubelet thresholds and Pod readiness gates do not participate.
+
+The first attempt begins immediately after OpenShift login. Each attempt reads the pod again
+and resolves the selected container's numeric or named ports, paths, schemes and HTTP headers.
+The destination must be the pod IP. A virtual host can be set with a `Host` header. HTTPS
+application endpoints require a certificate trusted by Runner; the OpenShift API certificate
+setting applies only to the cluster connection.
+
+`TimeoutSeconds` defaults to 60 and includes API reads, both endpoint requests and polling delays
+after login. Each endpoint also has its Kubernetes `timeoutSeconds` (default 1 second).
+`PollIntervalMs` defaults to 1000. Both settings must be positive. Missing pods, pending pod IPs,
+unhealthy responses and transient connection failures are retried. Invalid probe definitions and
+API permission errors fail the action immediately. Expiry raises a QaaS action failure with
+the last observed outcome. No pod changes or container exec permissions are required.
+
+### Local verification
+
+Run the NUnit fixture with `dotnet test --filter FullyQualifiedName~KubernetesPodHttpHealthTests`.
+It exercises the public hook against loopback OpenShift OAuth, a Kubernetes pod API fixture and
+independent application endpoints. To also exercise real HTTP responses from a Docker container
+on Windows, run the following from the repository root with Docker Desktop running.
+
+```powershell
+$fixture = docker run -d --rm -p 127.0.0.1::80 nginx:alpine
+try {
+    docker exec $fixture sh -c 'touch /usr/share/nginx/html/live /usr/share/nginx/html/ready'
+    $env:QAAS_TEST_POD_HTTP_PORT = (docker port $fixture 80/tcp).Split(':')[-1]
+    dotnet test --filter FullyQualifiedName~KubernetesPodHttpHealthTests
+} finally {
+    Remove-Item Env:QAAS_TEST_POD_HTTP_PORT -ErrorAction SilentlyContinue
+    docker stop $fixture
+}
+```
+
+The Docker test uses the same loopback OAuth and pod API fixtures. To verify a deployed
+OpenShift cluster, run the YAML above against a pod with HTTP probes from a Runner with
+pod-network access. Check the session action result for both a healthy pod and one whose
+readiness endpoint stays unhealthy through the deadline.
 
 ## Build and Test
 ```bash

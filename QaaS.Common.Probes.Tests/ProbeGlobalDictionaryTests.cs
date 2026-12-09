@@ -374,6 +374,26 @@ public class ProbeGlobalDictionaryTests
         return connectionFactoryMock;
     }
 
+    [Test]
+    public void KubernetesPodHttpHealth_ReadsOpenShiftDefaultsAndPreservesScaleConfiguration()
+    {
+        var context = CreateContext("health-execution", "health-case");
+        var settings = CreateOpenshiftConfig();
+        using var writer = new OsScaleDeploymentPods { Context = context };
+        LoadDefaults(context, "session", "scale", writer, new OsScalePodsProbeConfig
+        {
+            UseGlobalDict = true, Openshift = settings, ReplicaSetName = "orders", DesiredNumberOfPods = 3
+        });
+        using var health = new KubernetesPodHttpHealth { Context = context };
+        LoadDefaults(context, "session", "health", health, new { UseGlobalDict = true, PodName = "orders-0" });
+        Assert.That(health.Configuration.Openshift, Is.EqualTo(settings));
+
+        using var reader = new OsScaleDeploymentPods { Context = context };
+        LoadDefaults(context, "session", "next-scale", reader, new { UseGlobalDict = true });
+        Assert.That(reader.Configuration.ReplicaSetName, Is.EqualTo("orders"));
+        Assert.That(reader.Configuration.DesiredNumberOfPods, Is.EqualTo(3));
+    }
+
     private static InternalContext CreateContext(string executionId, string caseName)
     {
         return new InternalContext
