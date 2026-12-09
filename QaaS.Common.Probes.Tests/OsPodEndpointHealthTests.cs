@@ -310,7 +310,10 @@ public class OsPodEndpointHealthTests
         int port = int.Parse(value!);
         using var api = new TestHttpServer();
         Authenticate(api);
-        api.EnqueueJsonResponse("GET", PodPath, Pod);
+        api.EnqueueJsonResponse("GET", PodPath, "{}", HttpStatusCode.ServiceUnavailable);
+        // Keep the pod available on retries while the Docker endpoints start responding.
+        for (var round = 0; round < 60; round++)
+            api.EnqueueJsonResponse("GET", PodPath, Pod);
         using var probe = Load(
             api,
             "SameRound",
