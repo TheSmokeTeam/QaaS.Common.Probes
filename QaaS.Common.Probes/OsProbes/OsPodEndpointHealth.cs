@@ -3,20 +3,26 @@ using System.Net;
 using System.Net.Sockets;
 using k8s;
 using k8s.Autorest;
-using k8s.Models;
 using QaaS.Common.Probes.ConfigurationObjects.Os;
 
 namespace QaaS.Common.Probes.OsProbes;
 
-/// <summary>Waits for configured HTTP, HTTPS or TCP endpoints on OpenShift pods to become healthy.</summary>
+/// <summary>
+/// Waits for configured HTTP, HTTPS or TCP endpoints on OpenShift pods using the shared OpenShift login.
+/// Configure one Http or Tcp record per endpoint. HTTP accepts any 2xx response by default. TCP passes
+/// when the connection opens. SameRound requires every endpoint to pass in one concurrent round.
+/// Independent stops each endpoint on its first success. A missed deadline fails the session action.
+/// Runner needs permission to get the pods and network access to their IPs and ports.
+/// Choose one branch from the YAML scaffold for each entry, for example
+/// <c>Scheme: { Http: { Port: 8080, Path: /ready } }</c> or <c>Scheme: { Tcp: { Port: 6379 } }</c>.
+/// </summary>
 /// <qaas-docs group="Cluster orchestration" subgroup="Pod health" />
 public class OsPodEndpointHealth : BaseOsProbeWithGlobalDict<OsPodEndpointHealthConfig>
 {
-    protected override void SaveResolvedConfigurationDefaults()
-    {
-        // A diagnostic check must preserve the OS defaults saved by mutation probes.
-    }
+    /// <summary>Preserve the OS defaults saved by other probes in this session.</summary>
+    protected override void SaveResolvedConfigurationDefaults() { }
 
+    /// <summary>Run the configured groups using the authenticated client created by the OpenShift probe base.</summary>
     protected override void RunOsProbe()
     {
         using var api = Kubernetes!;
@@ -42,6 +48,7 @@ public class OsPodEndpointHealth : BaseOsProbeWithGlobalDict<OsPodEndpointHealth
             .GetResult();
     }
 
+    /// <summary>Poll a group concurrently until it passes one round, or cancel the other groups on failure.</summary>
     private async Task WaitAsync(
         PodEndpointConfig[] group,
         Kubernetes api,
@@ -52,7 +59,7 @@ public class OsPodEndpointHealth : BaseOsProbeWithGlobalDict<OsPodEndpointHealth
         var timeout = TimeSpan.FromSeconds(group.Min(p => p.TimeoutSeconds));
         var started = Stopwatch.StartNew();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-        deadline.CancelAfter(timeout);
+        var timer = ScheduleTimeoutAsync(deadline, timeout);
         var interval = group.Max(p => p.PollIntervalMs);
         var byPod = group.GroupBy(p => p.PodName!).ToArray();
         var ns = Configuration.Openshift!.Namespace!;
@@ -77,6 +84,11 @@ public class OsPodEndpointHealth : BaseOsProbeWithGlobalDict<OsPodEndpointHealth
         {
             // Expiry during a pod read, endpoint request or delay is the same action failure.
         }
+        finally
+        {
+            deadline.Cancel();
+            await timer.ConfigureAwait(false);
+        }
         stop.Token.ThrowIfCancellationRequested();
         stop.Cancel();
         throw new TimeoutException(
@@ -84,6 +96,7 @@ public class OsPodEndpointHealth : BaseOsProbeWithGlobalDict<OsPodEndpointHealth
                 + $"{string.Join(", ", group.Select(Describe))}. Last observation: {last}."
         );
 
+        // Read the pod IP once per round and share that snapshot across its endpoints.
         async Task<(bool Passed, string Detail)[]> CheckPodAsync(
             IGrouping<string, PodEndpointConfig> entries
         )
@@ -148,6 +161,7 @@ public class OsPodEndpointHealth : BaseOsProbeWithGlobalDict<OsPodEndpointHealth
         }
     }
 
+    /// <summary>Check one endpoint and report a retryable network or status failure without exposing its query string.</summary>
     private static async Task<(bool Passed, string Detail)> CheckEndpointAsync(
         PodEndpointConfig entry,
         IPAddress ip,
@@ -156,29 +170,35 @@ public class OsPodEndpointHealth : BaseOsProbeWithGlobalDict<OsPodEndpointHealth
     )
     {
         using var attempt = CancellationTokenSource.CreateLinkedTokenSource(token);
-        attempt.CancelAfter(TimeSpan.FromSeconds(entry.RequestTimeoutSeconds));
+        var timer = ScheduleTimeoutAsync(
+            attempt,
+            TimeSpan.FromSeconds(entry.RequestTimeoutSeconds)
+        );
         var target = Describe(entry);
         try
         {
-            if (entry.Scheme.Equals("tcp", StringComparison.OrdinalIgnoreCase))
+            if (entry.Scheme!.Tcp is { } tcp)
             {
                 using var socket = new TcpClient(ip.AddressFamily);
-                await socket.ConnectAsync(ip, entry.Port, attempt.Token).ConfigureAwait(false);
+                await socket.ConnectAsync(ip, tcp.Port, attempt.Token).ConfigureAwait(false);
                 return (true, target);
             }
 
-            var authority = new UriBuilder(entry.Scheme, ip.ToString(), entry.Port).Uri.GetLeftPart(
-                UriPartial.Authority
-            );
+            var endpoint = entry.Scheme.Http!;
+            var authority = new UriBuilder(
+                endpoint.UseTls ? Uri.UriSchemeHttps : Uri.UriSchemeHttp,
+                ip.ToString(),
+                endpoint.Port
+            ).Uri.GetLeftPart(UriPartial.Authority);
             using var response = await http.GetAsync(
-                    authority + (entry.Path ?? "/"),
+                    authority + (endpoint.Path ?? "/"),
                     HttpCompletionOption.ResponseHeadersRead,
                     attempt.Token
                 )
                 .ConfigureAwait(false);
             var status = (int)response.StatusCode;
             return (
-                entry.ExpectedStatusCodes?.Contains(status) ?? response.IsSuccessStatusCode,
+                endpoint.ExpectedStatusCodes?.Contains(status) ?? response.IsSuccessStatusCode,
                 $"{target}: HTTP {status}"
             );
         }
@@ -194,9 +214,38 @@ public class OsPodEndpointHealth : BaseOsProbeWithGlobalDict<OsPodEndpointHealth
         {
             return (false, $"{target}: {ex.SocketErrorCode}");
         }
+        finally
+        {
+            attempt.Cancel();
+            await timer.ConfigureAwait(false);
+        }
     }
 
-    private static string Describe(PodEndpointConfig entry) =>
-        $"{entry.PodName}{(entry.ContainerName == null ? "" : "/" + entry.ContainerName)} "
-        + $"{entry.Scheme}:{entry.Port}{entry.Path?.Split('?')[0]}";
+    /// <summary>Arm a cancellable deadline, including durations longer than a single .NET timer supports.</summary>
+    private static async Task ScheduleTimeoutAsync(CancellationTokenSource source, TimeSpan timeout)
+    {
+        var start = Stopwatch.GetTimestamp();
+        var slice = TimeSpan.FromMilliseconds(int.MaxValue);
+        var remaining = timeout;
+        while (remaining > slice)
+        {
+            await Task.Delay(slice, source.Token)
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (source.IsCancellationRequested)
+                return;
+            remaining = timeout - Stopwatch.GetElapsedTime(start);
+        }
+        source.CancelAfter(remaining < TimeSpan.Zero ? TimeSpan.Zero : remaining);
+    }
+
+    /// <summary>Identify a check in diagnostics while omitting any query parameters.</summary>
+    private static string Describe(PodEndpointConfig entry)
+    {
+        var target =
+            entry.ContainerName == null ? entry.PodName : $"{entry.PodName}/{entry.ContainerName}";
+        if (entry.Scheme!.Tcp is { } tcp)
+            return $"{target} Tcp:{tcp.Port}";
+        var http = entry.Scheme.Http!;
+        return $"{target} {(http.UseTls ? "Https" : "Http")}:{http.Port}{http.Path?.Split('?')[0]}";
+    }
 }

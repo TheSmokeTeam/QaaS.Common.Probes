@@ -385,7 +385,7 @@ public class ProbeGlobalDictionaryTests
             UseGlobalDict = true, Openshift = settings, ReplicaSetName = "orders", DesiredNumberOfPods = 3
         });
         using var health = new OsPodEndpointHealth { Context = context };
-        LoadDefaults(context, "session", "health", health, new { UseGlobalDict = true, Probes = new[] { new { PodName = "orders-0", Port = 80 } } });
+        LoadDefaults(context, "session", "health", health, new { UseGlobalDict = true, Probes = new[] { new { PodName = "orders-0", Scheme = new { Tcp = new { Port = 80 } } } } });
         Assert.That(health.Configuration.Openshift, Is.EqualTo(settings));
 
         using var reader = new OsScaleDeploymentPods { Context = context };

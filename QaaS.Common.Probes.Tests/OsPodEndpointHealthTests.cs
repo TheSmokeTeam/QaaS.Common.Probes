@@ -49,15 +49,20 @@ public class OsPodEndpointHealthTests
             {
                 PodName = "api",
                 ContainerName = "app",
-                Path = "/ready",
-                Port = Port(ready),
-                ExpectedStatusCodes = new[] { 301, 302 },
+                Scheme = new
+                {
+                    Http = new
+                    {
+                        Path = "/ready",
+                        Port = Port(ready),
+                        ExpectedStatusCodes = new[] { 301, 302 },
+                    },
+                },
             },
             new
             {
                 PodName = "api",
-                Scheme = "Tcp",
-                Port = ((IPEndPoint)socket.LocalEndpoint).Port,
+                Scheme = new { Tcp = new { Port = ((IPEndPoint)socket.LocalEndpoint).Port } },
             }
         );
         probe.Run([], []);
@@ -133,9 +138,15 @@ public class OsPodEndpointHealthTests
             new
             {
                 PodName = "api",
-                Path = "/health",
-                Port = Port(app),
-                ExpectedStatusCodes = new[] { 202 },
+                Scheme = new
+                {
+                    Http = new
+                    {
+                        Path = "/health",
+                        Port = Port(app),
+                        ExpectedStatusCodes = new[] { 202 },
+                    },
+                },
                 PollIntervalMs = 10,
             }
         );
@@ -149,7 +160,11 @@ public class OsPodEndpointHealthTests
         using var api = new TestHttpServer();
         Authenticate(api);
         api.EnqueueJsonResponse("GET", PodPath, "{}", HttpStatusCode.Forbidden);
-        using var probe = Load(api, "Independent", new { PodName = "api", Port = 80 });
+        using var probe = Load(
+            api,
+            "Independent",
+            new { PodName = "api", Scheme = new { Http = new { Port = 80 } } }
+        );
         Assert.That(() => probe.Run([], []), Throws.TypeOf<HttpOperationException>());
     }
 
@@ -168,9 +183,9 @@ public class OsPodEndpointHealthTests
             new
             {
                 PodName = "api",
-                Port = Port(app),
+                Scheme = new { Http = new { Port = Port(app) } },
                 TimeoutSeconds = 2,
-                RequestTimeoutSeconds = 60,
+                RequestTimeoutSeconds = int.MaxValue,
                 PollIntervalMs = 60000,
             }
         );
@@ -200,8 +215,7 @@ public class OsPodEndpointHealthTests
             new
             {
                 PodName = "api",
-                Port = port,
-                Scheme = "Tcp",
+                Scheme = new { Tcp = new { Port = port } },
                 PollIntervalMs = 10000,
                 TimeoutSeconds = 2,
             }
@@ -214,14 +228,13 @@ public class OsPodEndpointHealthTests
 
     [TestCase("""[]""")]
     [TestCase("""[null]""")]
-    [TestCase("""[{"PodName":"api","Port":80,"TimeoutSeconds":0}]""")]
-    [TestCase("""[{"PodName":"api","Port":80,"Scheme":"udp"}]""")]
-    [TestCase("""[{"PodName":"api","Port":0}]""")]
-    [TestCase("""[{"PodName":"api","Port":70000}]""")]
-    [TestCase("""[{"PodName":"api","Port":80,"Scheme":"Tcp","Path":"/health"}]""")]
-    [TestCase("""[{"PodName":"api","Port":80,"Scheme":"Tcp","ExpectedStatusCodes":[200]}]""")]
-    [TestCase("""[{"PodName":"api","Port":80,"ExpectedStatusCodes":[600]}]""")]
-    [TestCase("""[{"PodName":"api","Port":80,"Path":"http://elsewhere/"}]""")]
+    [TestCase("""[{"PodName":"api","Scheme":{"Http":{"Port":80}},"TimeoutSeconds":0}]""")]
+    [TestCase("""[{"PodName":"api"}]""")]
+    [TestCase("""[{"PodName":"api","Scheme":{"Http":{"Port":80},"Tcp":{"Port":81}}}]""")]
+    [TestCase("""[{"PodName":"api","Scheme":{"Http":{"Port":0}}}]""")]
+    [TestCase("""[{"PodName":"api","Scheme":{"Tcp":{"Port":70000}}}]""")]
+    [TestCase("""[{"PodName":"api","Scheme":{"Http":{"Port":80,"ExpectedStatusCodes":[600]}}}]""")]
+    [TestCase("""[{"PodName":"api","Scheme":{"Http":{"Port":80,"Path":"http://elsewhere/"}}}]""")]
     public void InvalidConfigurationIsRejected(string entries)
     {
         using var api = new TestHttpServer();
@@ -230,6 +243,62 @@ public class OsPodEndpointHealthTests
             Config(api, "SameRound", JsonDocument.Parse(entries).RootElement)
         );
         Assert.That(errors, Is.Not.Empty);
+    }
+
+    [Test]
+    public void MaximumTimeoutsCanBeScheduledAndDisposedOnSuccess()
+    {
+        using var api = new TestHttpServer();
+        using var app = new TestHttpServer();
+        Authenticate(api);
+        api.EnqueueJsonResponse("GET", PodPath, Pod);
+        app.EnqueueJsonResponse("GET", "/live", "{}", HttpStatusCode.OK);
+        using var probe = Load(
+            api,
+            "SameRound",
+            new
+            {
+                PodName = "api",
+                TimeoutSeconds = int.MaxValue,
+                RequestTimeoutSeconds = int.MaxValue,
+                Scheme = new { Http = new { Port = Port(app), Path = "/live" } },
+            }
+        );
+        probe.Run([], []);
+    }
+
+    [Test]
+    public async Task UseTlsSendsATlsHandshake()
+    {
+        using var api = new TestHttpServer();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        Authenticate(api);
+        api.EnqueueJsonResponse("GET", PodPath, Pod);
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var probe = Load(
+            api,
+            "SameRound",
+            new
+            {
+                PodName = "api",
+                Scheme = new { Http = new { Port = port, UseTls = true } },
+                TimeoutSeconds = 3,
+                PollIntervalMs = 10000,
+            }
+        );
+        var run = Task.Run(() => probe.Run([], []));
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var peer = await listener.AcceptTcpClientAsync(guard.Token);
+        var record = new byte[2];
+        await peer.GetStream().ReadExactlyAsync(record, guard.Token);
+        Assert.That(
+            record,
+            Is.EqualTo(new byte[] { 0x16, 0x03 }),
+            "Expected a TLS handshake record"
+        );
+        peer.Close();
+        Assert.ThrowsAsync<TimeoutException>(async () => await run);
     }
 
     [Test, Category("Integration")]
@@ -245,25 +314,21 @@ public class OsPodEndpointHealthTests
         using var probe = Load(
             api,
             "SameRound",
+            new { PodName = "api", Scheme = new { Http = new { Path = "/live", Port = port } } },
             new
             {
                 PodName = "api",
-                Path = "/live",
-                Port = port,
+                Scheme = new
+                {
+                    Http = new
+                    {
+                        Path = "/ready",
+                        Port = port,
+                        ExpectedStatusCodes = new[] { 200 },
+                    },
+                },
             },
-            new
-            {
-                PodName = "api",
-                Path = "/ready",
-                Port = port,
-                ExpectedStatusCodes = new[] { 200 },
-            },
-            new
-            {
-                PodName = "api",
-                Scheme = "Tcp",
-                Port = port,
-            }
+            new { PodName = "api", Scheme = new { Tcp = new { Port = port } } }
         );
         probe.Run([], []);
     }
@@ -274,8 +339,7 @@ public class OsPodEndpointHealthTests
         new
         {
             PodName = "api",
-            Port = Port(server),
-            Path = path,
+            Scheme = new { Http = new { Port = Port(server), Path = path } },
             TimeoutSeconds = timeout,
             PollIntervalMs = 100,
         };
