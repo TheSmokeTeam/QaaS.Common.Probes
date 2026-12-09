@@ -14,7 +14,7 @@ Composable .NET probes for QaaS workflow setup and environment data/state manipu
 - [Functionalities](#functionalities)
 - [Protocol Support](#protocol-support)
 - [Quick Start](#quick-start)
-- [Pod HTTP health checks](#pod-http-health-checks)
+- [Pod endpoint health checks](#pod-endpoint-health-checks)
 - [Build and Test](#build-and-test)
 - [Documentation](#documentation)
 
@@ -68,19 +68,19 @@ dotnet add package QaaS.Common.Probes --version 1.0.0-alpha.2
 dotnet restore
 ```
 
-## Pod HTTP health checks
+## Pod endpoint health checks
 
-`KubernetesPodHttpHealth` polls the HTTP liveness or readiness endpoints declared on a named pod.
-It uses the same OpenShift OAuth login and `Openshift.Namespace` settings as the other OS probes.
-The OpenShift user needs permission to get the pod. Runner must also be able to reach its pod IP
-and the configured application ports. A Service, ingress, or published port is unnecessary.
+`OsPodEndpointHealth` opens one connection using the standard `Openshift` settings, reads each
+target pod's IP, and checks the endpoints listed in `Probes`. Each entry supplies its own port and
+protocol. HTTP paths and status codes come from this configuration, so the endpoints can use
+different ports and work even if the pod has no Kubernetes liveness or readiness probes.
 
 ```yaml
 Sessions:
   - Name: VerifyApi
     Probes:
       - Name: WaitForApiHealth
-        Probe: KubernetesPodHttpHealth
+        Probe: OsPodEndpointHealth
         ProbeConfiguration:
           Openshift:
             Cluster: https://api.example.test:6443
@@ -88,57 +88,74 @@ Sessions:
             Username: <openshift-user>
             Password: <openshift-password>
             AllowInvalidServerCertificates: false
-          PodName: payments-api-0
-          ContainerName: api
-          Check: Both
-          TimeoutSeconds: 60
-          PollIntervalMs: 1000
+          SuccessMode: SameRound
+          Probes:
+            - PodName: payments-api-0
+              ContainerName: api
+              Scheme: http
+              Path: /health/live
+              Port: 8080
+              TimeoutSeconds: 60
+            - PodName: payments-api-0
+              ContainerName: api
+              Scheme: https
+              Path: /internal/ready
+              Port: 8443
+              ExpectedStatusCodes: [200, 204]
+              RequestTimeoutSeconds: 3
+              PollIntervalMs: 500
+            - PodName: payments-cache-0
+              Scheme: tcp
+              Port: 6379
 ```
 
-Supply credentials through your normal QaaS configuration or set `UseGlobalDict: true` to
-consume existing OS defaults. The health check preserves the session's saved defaults.
-Omit `ContainerName` for a
-single-container pod. Choose `Liveness`, `Readiness`, or `Both` (default). A single mode
-requires only its own `httpGet` definition. In `Both` mode, both requests must return HTTP
-200–399 in the same polling attempt. Redirect responses count by status and are never followed.
-These are direct measurements from Runner; kubelet thresholds and Pod readiness gates do not participate.
+**SameRound** (default) checks all entries concurrently and requires all of them to succeed in
+the same round. Entries targeting the same pod share that round's API read. The shortest entry
+deadline bounds the group, and the longest polling interval separates rounds.
 
-The first attempt begins immediately after OpenShift login. Each attempt reads the pod again
-and resolves the selected container's numeric or named ports, paths, schemes and HTTP headers.
-The destination must be the pod IP. A virtual host can be set with a `Host` header. HTTPS
-application endpoints require a certificate trusted by Runner; the OpenShift API certificate
-setting applies only to the cluster connection.
+**Independent** starts all entries together. Each stops on its first success and uses its own
+deadline and polling interval. The action succeeds once every entry has passed. A permanent
+error or an expired deadline fails the action and cancels remaining checks.
 
-`TimeoutSeconds` defaults to 60 and includes API reads, both endpoint requests and polling delays
-after login. Each endpoint also has its Kubernetes `timeoutSeconds` (default 1 second).
-`PollIntervalMs` defaults to 1000. Both settings must be positive. Missing pods, pending pod IPs,
-unhealthy responses and transient connection failures are retried. Invalid probe definitions and
-API permission errors fail the action immediately. Expiry raises a QaaS action failure with
-the last observed outcome. No pod changes or container exec permissions are required.
+| Entry setting | Behavior |
+| --- | --- |
+| `PodName`, `Port` | Required. Port is a number from 1 to 65535 on the pod IP. |
+| `ContainerName` | Optional. When supplied, the probe verifies that the named application container exists. Containers in the pod share its IP. |
+| `Scheme` | Defaults to `http`. `http` and `https` send GET requests. `tcp` succeeds when the connection opens. |
+| `Path` | HTTP request path, optionally with a query string. Defaults to `/`. Omit for TCP. |
+| `ExpectedStatusCodes` | HTTP accepts 200–299 by default. An explicit list replaces that range, e.g. `[202]` or `[200, 204]`. Redirect responses are evaluated directly. Omit for TCP. |
+| `TimeoutSeconds` | Total polling budget after OpenShift authentication, including pod reads, attempts and delays. Default 60 seconds. |
+| `RequestTimeoutSeconds` | Maximum time for an individual GET or TCP connection, bounded by the polling deadline. Default 1 second. |
+| `PollIntervalMs` | Delay after an unsuccessful attempt. Default 1000 milliseconds. |
+
+Supply credentials through your normal QaaS configuration or use `UseGlobalDict: true` to
+consume existing OS defaults. The health check preserves those defaults. The OpenShift identity
+needs permission to get the target pods in `Openshift.Namespace`. Runner needs network access
+to their IPs and ports. HTTPS endpoints must present certificates trusted by Runner for the pod
+IP. `Openshift.AllowInvalidServerCertificates` applies only to the cluster connection.
+
+Missing pods, terminating pods, pending IPs, failed connections, and unexpected HTTP statuses
+are retried until the deadline. A missing explicitly named container or an API permission error
+fails the action immediately. On timeout, inspect the session action failure for the target and
+last observation.
 
 ### Local verification
 
-Run the NUnit fixture with `dotnet test --filter FullyQualifiedName~KubernetesPodHttpHealthTests`.
-It exercises the public hook against loopback OpenShift OAuth, a Kubernetes pod API fixture and
-independent application endpoints. To also exercise real HTTP responses from a Docker container
-on Windows, run the following from the repository root with Docker Desktop running.
+Run `dotnet test --filter FullyQualifiedName~OsPodEndpointHealth` for HTTP and TCP loopback tests.
+The fixture exercises the public hook through the standard OpenShift login using simulated OAuth
+and Kubernetes API responses. To include real nginx HTTP and TCP endpoints in Docker on Windows:
 
 ```powershell
 $fixture = docker run -d --rm -p 127.0.0.1::80 nginx:alpine
 try {
     docker exec $fixture sh -c 'touch /usr/share/nginx/html/live /usr/share/nginx/html/ready'
     $env:QAAS_TEST_POD_HTTP_PORT = (docker port $fixture 80/tcp).Split(':')[-1]
-    dotnet test --filter FullyQualifiedName~KubernetesPodHttpHealthTests
+    dotnet test --filter FullyQualifiedName~OsPodEndpointHealth
 } finally {
     Remove-Item Env:QAAS_TEST_POD_HTTP_PORT -ErrorAction SilentlyContinue
     docker stop $fixture
 }
 ```
-
-The Docker test uses the same loopback OAuth and pod API fixtures. To verify a deployed
-OpenShift cluster, run the YAML above against a pod with HTTP probes from a Runner with
-pod-network access. Check the session action result for both a healthy pod and one whose
-readiness endpoint stays unhealthy through the deadline.
 
 ## Build and Test
 ```bash

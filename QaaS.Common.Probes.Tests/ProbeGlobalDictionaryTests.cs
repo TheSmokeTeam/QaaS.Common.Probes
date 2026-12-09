@@ -375,7 +375,7 @@ public class ProbeGlobalDictionaryTests
     }
 
     [Test]
-    public void KubernetesPodHttpHealth_ReadsOpenShiftDefaultsAndPreservesScaleConfiguration()
+    public void OsPodEndpointHealth_ReadsOpenShiftDefaultsAndPreservesScaleConfiguration()
     {
         var context = CreateContext("health-execution", "health-case");
         var settings = CreateOpenshiftConfig();
@@ -384,8 +384,8 @@ public class ProbeGlobalDictionaryTests
         {
             UseGlobalDict = true, Openshift = settings, ReplicaSetName = "orders", DesiredNumberOfPods = 3
         });
-        using var health = new KubernetesPodHttpHealth { Context = context };
-        LoadDefaults(context, "session", "health", health, new { UseGlobalDict = true, PodName = "orders-0" });
+        using var health = new OsPodEndpointHealth { Context = context };
+        LoadDefaults(context, "session", "health", health, new { UseGlobalDict = true, Probes = new[] { new { PodName = "orders-0", Port = 80 } } });
         Assert.That(health.Configuration.Openshift, Is.EqualTo(settings));
 
         using var reader = new OsScaleDeploymentPods { Context = context };
