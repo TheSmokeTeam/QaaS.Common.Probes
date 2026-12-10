@@ -196,27 +196,10 @@ public class OpenshiftAuthenticationTests
     [Test]
     public async Task BareHostUsesTlsAndCanDiscoverThroughASelfSignedCertificate()
     {
-        using var key = System.Security.Cryptography.RSA.Create(2048);
-        var csr = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=localhost", key,
-            System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
-        using var generated = csr.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
-        // Windows Schannel needs a certificate associated with a key container.
-        using var certificate = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12(
-            generated.Export(System.Security.Cryptography.X509Certificates.X509ContentType.Pfx), null);
         using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var host = $"127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        async Task ServeDiscovery()
-        {
-            using var socket = await listener.AcceptTcpClientAsync(deadline.Token);
-            using var tls = new System.Net.Security.SslStream(socket.GetStream());
-            await tls.AuthenticateAsServerAsync(new() { ServerCertificate = certificate }, deadline.Token);
-            using var reader = new StreamReader(tls, leaveOpen: true);
-            while (await reader.ReadLineAsync(deadline.Token) is { Length: > 0 }) { }
-            await tls.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"), deadline.Token);
-        }
-        var serving = ServeDiscovery();
+        var serving = TestHttpServer.ServeSelfSignedHttpsOnce(listener);
         var error = await Task.Run(() => Assert.Throws<InvalidOperationException>(() => OpenshiftAuthentication.CreateKubernetesClient(host, "x", "x")));
         await serving;
         Assert.That(error!.Message, Does.Contain("authorization endpoint"));

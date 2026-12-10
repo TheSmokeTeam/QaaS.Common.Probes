@@ -18,7 +18,7 @@ internal sealed class WorkloadEndpointHealth(Kubernetes api, string ns, ILogger 
 
     internal void AfterScale(string kind, V1ObjectMeta updated, OsScalePodsProbeConfig config)
     {
-        using var http = PodEndpointChecks.CreateClient();
+        using var http = PodEndpointChecks.CreateClient(discovered: true);
         var target = new Target(
             kind,
             updated.Name,
@@ -39,7 +39,7 @@ internal sealed class WorkloadEndpointHealth(Kubernetes api, string ns, ILogger 
 
     internal void Restart(OsRestartPodsConfig config)
     {
-        using var http = PodEndpointChecks.CreateClient();
+        using var http = PodEndpointChecks.CreateClient(discovered: true);
         var targets = new Dictionary<string, Target>();
         var deleted = new HashSet<string>();
         PodHealthPolling

@@ -8,6 +8,7 @@ namespace QaaS.Common.Probes.OsProbes;
 /// Set ApplicationLabels (for example [app=orders]) to list pods matching any selector. Omit PodName from
 /// entries to apply each endpoint to every match. Omit Probes as well to read each container's readiness
 /// and liveness checks from the pod spec. Discovery requires exactly HTTP 200 or a successful TCP connect.
+/// Discovered HTTPS probes use kubelet certificate handling. Explicit HTTPS endpoints validate the server certificate.
 /// Named container ports and HTTP headers are supported. Exec, gRPC and custom network hosts cannot
 /// verify HTTP/TCP health on the pod IP. At least one matching pod and one check per pod are required.
 /// Configure one Http or Tcp record per endpoint. HTTP accepts any 2xx response by default. TCP passes
@@ -27,7 +28,7 @@ public class OsPodEndpointHealth : BaseOsProbeWithGlobalDict<OsPodEndpointHealth
     protected override void RunOsProbe()
     {
         using var api = Kubernetes!;
-        using var http = PodEndpointChecks.CreateClient();
+        using var http = PodEndpointChecks.CreateClient(discovered: Configuration.Probes == null);
         if (Configuration.ApplicationLabels is { } labels)
         {
             LabelEndpointHealth

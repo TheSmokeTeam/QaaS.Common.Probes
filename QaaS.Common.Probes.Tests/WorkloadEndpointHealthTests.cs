@@ -723,4 +723,72 @@ public class WorkloadEndpointHealthTests
         probe.Run([], []);
         Assert.That(reconciled, Is.True);
     }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task SelfSignedHttpsIsAcceptedOnlyForDiscoveredProbes(bool discover)
+    {
+        using var api = new TestHttpServer();
+        using var tls = new TcpListener(IPAddress.Loopback, 0);
+        tls.Start();
+        var port = ((IPEndPoint)tls.LocalEndpoint).Port;
+        var serving = TestHttpServer.ServeSelfSignedHttpsOnce(tls, allowClientRejection: !discover);
+        using var probe = new OsPodEndpointHealth
+        {
+            Context = Globals.Context,
+            Configuration = new()
+            {
+                Openshift = Login(api),
+                ApplicationLabels = ["app=orders"],
+                Probes = discover
+                    ? null
+                    :
+                    [
+                        new()
+                        {
+                            Scheme = new()
+                            {
+                                Http = new() { Port = port, UseTls = true },
+                            },
+                            TimeoutSeconds = 3,
+                            RequestTimeoutSeconds = 2,
+                            PollIntervalMs = 10000,
+                        },
+                    ],
+                TimeoutWaitForDesiredStateSeconds = 3,
+                IntervalBetweenDesiredStateChecksMs = 10000,
+            },
+        };
+        api.EnqueueJsonResponse(
+            "GET",
+            Pods,
+            List(
+                "PodList",
+                new
+                {
+                    metadata = new { name = "orders", uid = "uid" },
+                    status = new { podIP = "127.0.0.1" },
+                    spec = new
+                    {
+                        containers = new[]
+                        {
+                            new
+                            {
+                                name = "app",
+                                readinessProbe = new { httpGet = new { scheme = "HTTPS", port } },
+                            },
+                        },
+                    },
+                }
+            )
+        );
+        if (discover)
+            probe.Run([], []);
+        else
+            Assert.That(
+                () => probe.Run([], []),
+                Throws.TypeOf<TimeoutException>().With.Message.Contains("SecureConnectionError")
+            );
+        await serving;
+    }
 }

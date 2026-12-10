@@ -8,13 +8,17 @@ namespace QaaS.Common.Probes.OsProbes;
 /// <summary>Direct pod HTTP and TCP checks shared by standalone and post-mutation polling.</summary>
 internal static class PodEndpointChecks
 {
-    internal static HttpClient CreateClient() =>
+    internal static HttpClient CreateClient(bool discovered = false) =>
         new HttpClient(
             new HttpClientHandler
             {
                 AllowAutoRedirect = false,
                 UseCookies = false,
                 UseProxy = false,
+                // Kubelet skips certificate verification for HTTPS probes declared on the pod.
+                ServerCertificateCustomValidationCallback = discovered
+                    ? HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+                    : null,
             }
         )
         {
