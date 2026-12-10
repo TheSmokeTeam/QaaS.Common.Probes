@@ -19,7 +19,8 @@ public class OsExecuteCommandsInContainers : BaseOsProbe<OsExecuteCommandsInCont
     {
         var pods = Configuration.ApplicationLabels!
             .SelectMany(label => GetAllPods(label).Items)
-            .DistinctBy(pod => (pod.Namespace(), pod.Name()))
+            .GroupBy(pod => $"{pod.Namespace()}/{pod.Name()}", StringComparer.Ordinal)
+            .Select(group => group.First())
             .ToList();
 
         // if no pods were found skip rest of the function
