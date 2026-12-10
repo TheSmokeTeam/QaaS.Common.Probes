@@ -14,15 +14,43 @@ public enum EndpointSuccessMode
 }
 
 /// <summary>Shared OpenShift settings and endpoints to check after authentication.</summary>
+[CustomValidation(typeof(PodEndpointValidation), nameof(PodEndpointValidation.Targets))]
 public record OsPodEndpointHealthConfig : OsProbeConfig
 {
     [
-        Required,
         MinLength(1),
         CustomValidation(typeof(PodEndpointValidation), nameof(PodEndpointValidation.Entries)),
-        Description("One or more pod endpoints to check using the shared OpenShift connection.")
+        Description(
+            "Explicit endpoints to check. With ApplicationLabels, omit this list to use the pods' declared readiness and liveness checks."
+        )
     ]
     public PodEndpointConfig[]? Probes { get; set; }
+
+    [
+        MinLength(1),
+        Description(
+            "Pod label selectors in Openshift.Namespace. Matches any selector and checks each matching pod once. Omit PodName from endpoint entries; omit Probes to discover readiness and liveness checks (HTTP 200 or TCP)."
+        )
+    ]
+    public string[]? ApplicationLabels { get; set; }
+
+    [
+        Range(1, int.MaxValue),
+        DefaultValue(60),
+        Description(
+            "Deadline in seconds for label-based discovery when Probes is omitted. Explicit endpoint entries use their own TimeoutSeconds."
+        )
+    ]
+    public int TimeoutWaitForDesiredStateSeconds { get; set; } = 60;
+
+    [
+        Range(1, int.MaxValue),
+        DefaultValue(1000),
+        Description(
+            "Polling interval in milliseconds for label-based discovery when Probes is omitted."
+        )
+    ]
+    public int IntervalBetweenDesiredStateChecksMs { get; set; } = 1000;
 
     /// <summary>Defaults to <see cref="EndpointSuccessMode.SameRound"/>. Use
     /// <see cref="EndpointSuccessMode.Independent"/> when endpoints may become healthy at different times.</summary>
@@ -41,12 +69,9 @@ public record OsPodEndpointHealthConfig : OsProbeConfig
 public record PodEndpointConfig
 {
     /// <summary>Name of the target pod in <see cref="Openshift.Namespace"/>.</summary>
-    [
-        Required,
-        Description(
-            $"Name of the pod in {nameof(OsProbeConfig.Openshift)}.{nameof(Openshift.Namespace)}."
-        )
-    ]
+    [Description(
+        $"Without ApplicationLabels, specify the name of the pod in {nameof(OsProbeConfig.Openshift)}.{nameof(Openshift.Namespace)}."
+    )]
     public string? PodName { get; set; }
 
     [Description("Optional application container to verify. All containers share the pod IP.")]
@@ -133,6 +158,26 @@ public record TcpPodEndpoint : PodEndpointPort;
 /// <summary>Checks configuration rules that cannot be expressed with standard range or required attributes.</summary>
 public static class PodEndpointValidation
 {
+    /// <summary>Named endpoints and a list of namespace-wide selectors are alternative target configurations.</summary>
+    public static ValidationResult? Targets(OsPodEndpointHealthConfig config)
+    {
+        if (config.ApplicationLabels is { } labels)
+        {
+            if (labels.Length == 0 || labels.Any(string.IsNullOrWhiteSpace))
+                return new ValidationResult("ApplicationLabels must contain nonblank selectors.");
+            if (config.Probes?.Any(p => p?.PodName != null) == true)
+                return new ValidationResult("Omit PodName when using ApplicationLabels.");
+        }
+        else if (
+            config.Probes is not { Length: > 0 }
+            || config.Probes.Any(p => string.IsNullOrWhiteSpace(p?.PodName))
+        )
+            return new ValidationResult(
+                "Specify ApplicationLabels or a PodName for each endpoint."
+            );
+        return ValidationResult.Success;
+    }
+
     /// <summary>Reject empty entries in the endpoint list.</summary>
     public static ValidationResult? Entries(PodEndpointConfig[]? entries) =>
         entries?.Any(entry => entry == null) == true

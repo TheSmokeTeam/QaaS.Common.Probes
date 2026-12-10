@@ -338,6 +338,32 @@ public class OsPodEndpointHealthTests
 
     private static int Port(TestHttpServer server) => new Uri(server.BaseAddress).Port;
 
+    [Test]
+    public void LabelSelectionChecksEachPodOnceAcrossOverlappingSelectors()
+    {
+        using var api = new TestHttpServer();
+        using var app = new TestHttpServer();
+        Authenticate(api);
+        foreach (var label in new[] { "app=orders", "tier=api" })
+            api.EnqueueJsonResponse(
+                "GET",
+                "/api/v1/namespaces/testing/pods",
+                """{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"orders-0","uid":"p0"},"status":{"podIP":"127.0.0.1"}}]}""",
+                assertRequest: r => Assert.That(r.QueryString["labelSelector"], Is.EqualTo(label))
+            );
+        app.EnqueueJsonResponse("GET", "/ready", "ok");
+        var config = Config(
+            api,
+            "SameRound",
+            new[] { new { Scheme = new { Http = new { Port = Port(app), Path = "/ready" } } } }
+        );
+        config["ApplicationLabels:0"] = "app=orders";
+        config["ApplicationLabels:1"] = "tier=api";
+        using var probe = new OsPodEndpointHealth { Context = Globals.Context };
+        Assert.That(((IHook)probe).LoadAndValidateConfiguration(config), Is.Empty);
+        probe.Run([], []);
+    }
+
     private static object Endpoint(TestHttpServer server, string path, int timeout = 15) =>
         new
         {
@@ -382,7 +408,7 @@ public class OsPodEndpointHealthTests
         return probe;
     }
 
-    private static void Authenticate(TestHttpServer api)
+    internal static void Authenticate(TestHttpServer api)
     {
         api.EnqueueJsonResponse(
             "GET",

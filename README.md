@@ -29,7 +29,7 @@ The solution is split into a publishable NuGet package for shared probe implemen
 
 ## Functionalities
 ### [QaaS.Common.Probes](./QaaS.Common.Probes/)
-- [OsPodEndpointHealth](https://docs.qaas.online/probes/) checks HTTP, HTTPS and TCP endpoints using the shared OpenShift connection.
+- [OsPodEndpointHealth](https://docs.qaas.online/probes/availableProbes/OsPodEndpointHealth/overview/) checks pod endpoints by name or by `ApplicationLabels`. Restart and scale probes can opt into checking every replica with `WaitForPodEndpointHealth: true`.
 - OpenShift/Kubernetes probes for pod scaling, image/resource updates, env var mutation, config-map YAML edits, pod restarts, and command execution in containers.
 - RabbitMQ probes for queue/exchange create/delete, binding create/delete, queue purge operations, definitions import/export, virtual-host/user management, and permission management through the management API.
 - Redis probes for `FLUSHALL`, `FLUSHDB`, chunked key cleanup via `SCAN` + delete, arbitrary command execution, result-aware command chaining, and cursor-driven Redis command loops.

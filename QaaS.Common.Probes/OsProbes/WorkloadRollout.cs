@@ -11,12 +11,18 @@ internal static class WorkloadRollout
     /// <summary>Capture the previous state, replace the workload, then wait for the returned generation.</summary>
     internal static object? UpdateAndWait<TConfig, T>(BaseProbe<TConfig> probe, Func<T> read,
         Func<T, T> update, Func<T, long?> generation, Func<T, long?> observedGeneration, Func<T, bool> available,
-        Func<T, object?>? captureRecovery = null) where TConfig : OsUpdatePodsProbeConfig, new()
+        Func<T, object?>? captureRecovery = null, Action<T>? waitForEndpointHealth = null) where TConfig : OsUpdatePodsProbeConfig, new()
     {
         probe.Context.Logger.LogInformation("Running probe to update {ReplicaSetName} ReplicaSet", probe.Configuration.ReplicaSetName);
         var original = read();
         var recovery = captureRecovery?.Invoke(original);
-        var desiredGeneration = generation(update(original));
+        var updated = update(original);
+        if (waitForEndpointHealth != null)
+        {
+            waitForEndpointHealth(updated);
+            return recovery;
+        }
+        var desiredGeneration = generation(updated);
         probe.Context.Logger.LogInformation("Updated ReplicaSet, waiting for ReplicaSet to reach desired state");
 
         var interval = probe.Configuration.IntervalBetweenDesiredStateChecksMs;
@@ -44,7 +50,7 @@ internal static class WorkloadRollout
         return recovery;
     }
 
-    internal static bool IsAvailable(V1Deployment replicaSet, ILogger logger, string? name)
+    internal static bool IsAvailable(V1Deployment replicaSet, ILogger logger, string? name, bool allowZeroUnavailable = false)
     {
         logger.LogDebug(
             "Checking Deployment {DeploymentName} availability, currently it has " +
@@ -56,7 +62,7 @@ internal static class WorkloadRollout
             replicaSet.Status.AvailableReplicas ?? 0,
             replicaSet.Status.Replicas ?? 0);
 
-        return replicaSet.Status.UnavailableReplicas == null &&
+        return (replicaSet.Status.UnavailableReplicas == null || (allowZeroUnavailable && replicaSet.Status.UnavailableReplicas == 0)) &&
                (replicaSet.Status.AvailableReplicas ?? 0) == (replicaSet.Status.Replicas ?? 0) &&
                (replicaSet.Spec.Replicas ?? 0) == (replicaSet.Status.Replicas ?? 0) &&
                (replicaSet.Status.UpdatedReplicas ?? 0) == (replicaSet.Spec.Replicas ?? 0) &&
