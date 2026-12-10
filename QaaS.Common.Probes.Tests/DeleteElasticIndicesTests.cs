@@ -29,7 +29,7 @@ public class DeleteElasticIndicesTests
     [Test]
     public void Run_WhenResponsesAreSuccessful_ShouldDeleteEveryResolvedIndex()
     {
-        var deletedIndexes = new List<string>();
+        var deletedIndexes = new System.Collections.Concurrent.ConcurrentBag<string>();
         var probe = new TestableDeleteElasticIndices(
             ["orders-1", "orders-2"],
             indexName =>

@@ -1,11 +1,16 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
 
 namespace QaaS.Common.Probes.ConfigurationObjects.Os;
 
+/// <summary>Selects pods to delete and controls how the probe waits for their replacements.</summary>
 public record OsRestartPodsConfig : OsProbeConfig
 {
-    [Required, Description("A list of the k8s labels of the pods to execute the command in, for example: app=test")]
+    /// <summary>Enables endpoint verification after the mutation. Disabled by default.</summary>
+    [DefaultValue(false), Description(EndpointHealthWaitDescription)]
+    public bool WaitForPodEndpointHealth { get; set; }
+
+    [Required, Description("Pod label selectors in the configured OpenShift namespace, for example app=orders. Each pod matching any selector is restarted once.")]
     public string[]? ApplicationLabels { get; set; }
 
     [Range(0, int.MaxValue), Description(
@@ -13,8 +18,7 @@ public record OsRestartPodsConfig : OsProbeConfig
      DefaultValue(1000)]
     public int IntervalBetweenDesiredStateChecksMs { get; set; } = 1000;
 
-    [Range(0, int.MaxValue), Description("The timeout in seconds for waiting for the pods to stop restarting," +
-                                         " when timeout is reached an error log is raised and the code continues to run"),
+    [Range(0, int.MaxValue), Description("Restart deadline in seconds. By default expiry logs an error and continues. With WaitForPodEndpointHealth enabled, expiry fails the action."),
      DefaultValue(300)]
     public int TimeoutWaitForDesiredStateSeconds { get; set; } = 300;
 }

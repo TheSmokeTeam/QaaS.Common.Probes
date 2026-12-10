@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Diagnostics.CodeAnalysis;
 using k8s;
 using QaaS.Common.Probes.ConfigurationObjects.Os;
 using QaaS.Common.Probes.Extensions;
@@ -19,7 +18,6 @@ public abstract class BaseOsProbeWithGlobalDict<TOsProbeConfig>
 {
     protected Kubernetes? Kubernetes;
 
-    [ExcludeFromCodeCoverage]
     protected virtual Kubernetes CreateConnection()
         => OpenshiftAuthentication.CreateKubernetesClient(Configuration.Openshift!);
 

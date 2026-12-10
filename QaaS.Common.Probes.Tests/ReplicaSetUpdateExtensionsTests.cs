@@ -246,4 +246,42 @@ public class ReplicaSetUpdateExtensionsTests
             }
         };
     }
+
+    [TestCase(null)]
+    [TestCase("app")]
+    public void CapturesEnvironmentForOneTargetAndRejectsUnknownContainers(string? selected)
+    {
+        var template = CreateTemplate("app");
+        var c = template.Spec.Containers.Single();
+        foreach (var env in new IList<V1EnvVar>?[] { null, [new() { Name = "A", Value = "1" }] })
+        {
+            c.Env = env;
+            var snapshot = System.Text.Json.JsonSerializer.SerializeToElement(ReplicaSetUpdateExtensions.CaptureEnvironment([c], selected));
+            Assert.That(snapshot.GetProperty("EnvVarsToUpdate").EnumerateObject().Count(), Is.EqualTo(env?.Count ?? 0));
+        }
+        Assert.That(ReplicaSetUpdateExtensions.CaptureEnvironment([c], "other"), Is.Null);
+        Assert.That(template.CaptureImage("other"), Is.Null);
+        Assert.That(template.CaptureResources("other"), Is.Null);
+        Assert.Throws<ArgumentException>(() => ReplicaSetUpdateExtensions.RestoreReplicaSetEnvVars([c],
+            new Dictionary<string, Dictionary<string, string?>> { ["other"] = new() }));
+    }
+
+    [Test]
+    public void MissingResourceRequestsAndLimitsCanBeCapturedAndUpdated()
+    {
+        var template = CreateTemplate("app");
+        var c = template.Spec.Containers.Single();
+        foreach (var existing in new V1ResourceRequirements?[] { null, new() { Limits = new Dictionary<string, ResourceQuantity>(), Requests = new Dictionary<string, ResourceQuantity>() } })
+        {
+            c.Resources = existing;
+            var before = System.Text.Json.JsonSerializer.SerializeToElement(template.CaptureResources("app")).GetProperty("DesiredResources");
+            Assert.That(before.GetProperty("Limits").ValueKind, Is.EqualTo(System.Text.Json.JsonValueKind.Null));
+            Assert.That(before.GetProperty("Requests").ValueKind, Is.EqualTo(System.Text.Json.JsonValueKind.Null));
+            template.UpdateReplicaSetResources("app", "orders", new Resources());
+            template.UpdateReplicaSetResources("app", "orders", new Resources { Requests = new(), Limits = new() });
+            Assert.That(c.Resources!.Requests, Is.Empty);
+            Assert.That(c.Resources.Limits, Is.Empty);
+        }
+    }
+
 }

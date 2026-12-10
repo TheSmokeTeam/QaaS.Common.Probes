@@ -23,7 +23,7 @@ public static class OpenshiftAuthentication
     /// <param name="host">The url of the openshift cluster</param>
     /// <param name="allowInvalidServerCertificates">Whether TLS certificate validation should be skipped while discovering the OAuth endpoint.</param>
     /// <returns>The auth url.</returns>
-    private static string DiscoverAuthorizationEndpoint(string host, bool allowInvalidServerCertificates)
+    internal static string DiscoverAuthorizationEndpoint(string host, bool allowInvalidServerCertificates)
     {
         if (host[^1] == '/')
             host = host.Remove(host.Length - 1);
@@ -114,7 +114,7 @@ public static class OpenshiftAuthentication
     /// <summary>
     /// Extracts the implicit-flow access token from the OpenShift authorization redirect response.
     /// </summary>
-    private static string ExtractAccessTokenFromAuthorizationResponse(HttpResponseMessage authorizationResponse)
+    internal static string ExtractAccessTokenFromAuthorizationResponse(HttpResponseMessage authorizationResponse)
     {
         if (!IsRedirectStatusCode(authorizationResponse.StatusCode))
         {

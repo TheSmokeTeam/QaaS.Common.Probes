@@ -1,4 +1,4 @@
-﻿using k8s;
+using k8s;
 using k8s.Autorest;
 using k8s.Models;
 using Microsoft.Extensions.Logging;
@@ -8,13 +8,23 @@ using Timer = System.Timers.Timer;
 namespace QaaS.Common.Probes.OsProbes;
 
 /// <summary>
-/// Probe that restarts all pods with configured labels in the configured namespace
+/// Restarts pods matching any ApplicationLabels selector in the configured namespace.
+/// Set WaitForPodEndpointHealth to true to require every desired Deployment or StatefulSet replica to be
+/// Ready and pass its declared readiness and liveness HTTP (exactly 200) or TCP checks in one round.
+/// The UID of a deleted pod cannot satisfy the wait. This mode fails on timeout, an empty initial selection,
+/// unsupported controllers or probes, and missing RBAC. Runner needs pod list/delete, workload get,
+/// ReplicaSet get/list for Deployments, and network access to pod IPs. The default is false.
 /// </summary>
 /// <qaas-docs group="Cluster orchestration" subgroup="Pod restarts" />
 public class OsRestartPods : BaseOsProbe<OsRestartPodsConfig>
 {
     protected override void RunOsProbe()
     {
+        if (Configuration.WaitForPodEndpointHealth)
+        {
+            new WorkloadEndpointHealth(Kubernetes!, Configuration.Openshift!.Namespace!, Context.Logger).Restart(Configuration);
+            return;
+        }
         var podsList = new List<V1PodList>();
         foreach (var label in Configuration.ApplicationLabels!)
         {
@@ -35,8 +45,7 @@ public class OsRestartPods : BaseOsProbe<OsRestartPodsConfig>
         }
 
         var podsToRestart = podsList.SelectMany(pods => pods.Items)
-            .GroupBy(pod => $"{pod.Namespace()}/{pod.Name()}", StringComparer.Ordinal)
-            .Select(group => group.First())
+            .DistinctBy(pod => (pod.Namespace(), pod.Name()))
             .ToList();
         var totalPodCount = podsToRestart.Count;
         Context.Logger.LogInformation("Found {NumberOfPods} pods for given labels {GivenLabels}",

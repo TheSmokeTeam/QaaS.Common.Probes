@@ -16,7 +16,7 @@ public abstract class BaseOsUpdatePodsProbeWithGlobalDict<TOsUpdatePodsProbeConf
     protected override void RunOsProbe()
     {
         var recoveryConfigurationPatch = WorkloadRollout.UpdateAndWait(this, ReadReplicaSet, UpdateReplicaSet,
-            GetReplicaSetGeneration, GetObservedGeneration, IsReplicaSetAvailable, BuildRecoveryConfigurationPatch);
+            GetReplicaSetGeneration, GetObservedGeneration, IsReplicaSetAvailable, BuildRecoveryConfigurationPatch, EndpointHealthWait);
 
         // Recovery payloads are written only after the mutation converges so later probes never restore a half-applied state.
         // The alias path is computed lazily so legacy direct Run() tests keep working when global-dictionary support is disabled.
@@ -29,6 +29,8 @@ public abstract class BaseOsUpdatePodsProbeWithGlobalDict<TOsUpdatePodsProbeConf
             }
         }
     }
+
+    private protected virtual Action<TReplicaSet>? EndpointHealthWait => null;
 
     protected abstract bool IsReplicaSetAvailable(TReplicaSet replicaSet);
 

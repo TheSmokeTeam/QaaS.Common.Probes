@@ -56,6 +56,30 @@ internal sealed class TestHttpServer : IDisposable
         _handlers.Enqueue(handler);
     }
 
+    internal static async Task ServeSelfSignedHttpsOnce(System.Net.Sockets.TcpListener listener, bool allowClientRejection = false)
+    {
+        using var key = System.Security.Cryptography.RSA.Create(2048);
+        var csr = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=localhost", key,
+            System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        using var generated = csr.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        // Windows Schannel needs a certificate associated with a key container.
+        using var certificate = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12(
+            generated.Export(System.Security.Cryptography.X509Certificates.X509ContentType.Pfx), null);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var peer = await listener.AcceptTcpClientAsync(deadline.Token);
+        using var tls = new System.Net.Security.SslStream(peer.GetStream());
+        try
+        {
+            await tls.AuthenticateAsServerAsync(new() { ServerCertificate = certificate }, deadline.Token);
+            using var reader = new StreamReader(tls, leaveOpen: true);
+            if (await reader.ReadLineAsync(deadline.Token) == null && allowClientRejection) return;
+            while (await reader.ReadLineAsync(deadline.Token) is { Length: > 0 }) { }
+            await tls.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"), deadline.Token);
+        }
+        catch (IOException) when (allowClientRejection) { }
+        catch (System.Security.Authentication.AuthenticationException) when (allowClientRejection) { }
+    }
+
     public void Dispose()
     {
         _listener.Stop();
@@ -110,7 +134,7 @@ internal sealed class TestHttpServer : IDisposable
             {
                 break;
             }
-            catch (ObjectDisposedException)
+            catch (InvalidOperationException) when (!_listener.IsListening)
             {
                 break;
             }
@@ -123,11 +147,16 @@ internal sealed class TestHttpServer : IDisposable
             }
 
             var handler = _handlers.Dequeue();
-            await handler(context);
+            try { await handler(context); }
+            catch
+            {
+                context.Response.Abort();
+                throw;
+            }
         }
     }
 
-    private static async Task WriteResponseAsync(HttpListenerResponse response, string responseBody,
+    internal static async Task WriteResponseAsync(HttpListenerResponse response, string responseBody,
         HttpStatusCode statusCode)
     {
         response.StatusCode = (int)statusCode;

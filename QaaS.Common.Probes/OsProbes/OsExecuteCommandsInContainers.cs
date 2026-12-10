@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using k8s;
 using k8s.Autorest;
@@ -50,7 +49,6 @@ public class OsExecuteCommandsInContainers : BaseOsProbe<OsExecuteCommandsInCont
         }
     }
 
-    [ExcludeFromCodeCoverage]
     protected virtual string ExecuteCommands(V1Pod pod, string containerName)
     {
         // Request a non-TTY exec session so Kubernetes keeps stdout/stderr/status on separate channels and
