@@ -13,9 +13,10 @@ namespace QaaS.Common.Probes.OsProbes;
 /// verify HTTP/TCP health on the pod IP. At least one matching pod and one check per pod are required.
 /// Configure one Http or Tcp record per endpoint. HTTP accepts any 2xx response by default. TCP passes
 /// when the connection opens. SameRound requires every endpoint to pass in one concurrent round.
-/// Independent remembers each endpoint success for the current pod UID. Replacement pods must pass their own checks. A missed deadline fails the session action.
+/// Independent stops each endpoint after its first success. With ApplicationLabels, replacement pods must pass their own checks. A missed deadline fails the session action.
 /// Runner needs permission to get named pods or list pods by label, and network access to their IPs and ports.
-/// Choose one branch from the YAML scaffold for each entry, for example
+/// The YAML scaffold shows all options. Choose a targeting mode and one scheme per entry. Omit ExpectedStatusCodes
+/// to accept any 2xx, or supply codes from 100 through 599. Example schemes are
 /// <c>Scheme: { Http: { Port: 8080, Path: /ready } }</c> or <c>Scheme: { Tcp: { Port: 6379 } }</c>.
 /// </summary>
 /// <qaas-docs group="Cluster orchestration" subgroup="Pod health" />
