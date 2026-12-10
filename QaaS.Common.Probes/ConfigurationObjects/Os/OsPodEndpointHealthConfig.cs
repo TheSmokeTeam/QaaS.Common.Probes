@@ -9,7 +9,7 @@ public enum EndpointSuccessMode
     /// <summary>Check all endpoints concurrently until all pass in the same round.</summary>
     SameRound,
 
-    /// <summary>Stop polling each endpoint on its first success. Finish when every endpoint has passed.</summary>
+    /// <summary>Stop polling each endpoint on its first success. With label selection a replacement pod must pass its own checks.</summary>
     Independent,
 }
 
@@ -21,7 +21,7 @@ public record OsPodEndpointHealthConfig : OsProbeConfig
         MinLength(1),
         CustomValidation(typeof(PodEndpointValidation), nameof(PodEndpointValidation.Entries)),
         Description(
-            "Explicit endpoints to check. With ApplicationLabels, omit this list to use the pods' declared readiness and liveness checks."
+            "Explicit endpoints to check on each target. With ApplicationLabels, omit Probes to discover HTTP(S) and TCP readiness and liveness checks on containers and restartable init containers. Discovery requires at least one supported check per pod."
         )
     ]
     public PodEndpointConfig[]? Probes { get; set; }
@@ -59,7 +59,7 @@ public record OsPodEndpointHealthConfig : OsProbeConfig
         DefaultValue(EndpointSuccessMode.SameRound),
         Description(
             $"{nameof(EndpointSuccessMode.SameRound)} (default) requires all endpoints to pass in one round, using the shortest deadline and longest interval. "
-                + $"{nameof(EndpointSuccessMode.Independent)} polls each endpoint on its own schedule until its first success. Both modes require every endpoint to pass."
+                + $"{nameof(EndpointSuccessMode.Independent)} polls each endpoint on its own schedule until its first success. With ApplicationLabels, a replacement pod must pass its own checks. Both modes require every endpoint to pass."
         )
     ]
     public EndpointSuccessMode SuccessMode { get; set; } = EndpointSuccessMode.SameRound;
@@ -112,7 +112,7 @@ public record PodEndpointConfig
 [CustomValidation(typeof(PodEndpointValidation), nameof(PodEndpointValidation.Scheme))]
 public record PodEndpointScheme
 {
-    [Description("Send an HTTP GET to the pod IP. Enable UseTls for HTTPS.")]
+    [Description("Send an HTTP GET to the pod IP. Enable UseTls for HTTPS with server certificate validation.")]
     public HttpPodEndpoint? Http { get; set; }
 
     [Description("Open a TCP connection to the pod IP. A successful connect passes the check.")]

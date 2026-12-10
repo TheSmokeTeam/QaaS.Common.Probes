@@ -3,12 +3,14 @@ using System.ComponentModel.DataAnnotations;
 
 namespace QaaS.Common.Probes.ConfigurationObjects.Os;
 
+/// <summary>Selects pods to delete and controls how the probe waits for their replacements.</summary>
 public record OsRestartPodsConfig : OsProbeConfig
 {
-    [DefaultValue(false), Description("Wait for every desired replica to be Ready and pass its configured HTTP (exactly 200) and TCP readiness and liveness checks in the same round. Uses the existing rollout timeout and interval; expiry fails the action.")]
+    /// <summary>Enables endpoint verification after the mutation. Disabled by default.</summary>
+    [DefaultValue(false), Description(EndpointHealthWaitDescription)]
     public bool WaitForPodEndpointHealth { get; set; }
 
-    [Required, Description("A list of the k8s labels of the pods to execute the command in, for example: app=test")]
+    [Required, Description("Pod label selectors in the configured OpenShift namespace, for example app=orders. Each pod matching any selector is restarted once.")]
     public string[]? ApplicationLabels { get; set; }
 
     [Range(0, int.MaxValue), Description(

@@ -16,6 +16,7 @@ internal sealed class WorkloadEndpointHealth(Kubernetes api, string ns, ILogger 
         long? Generation = null
     );
 
+    /// <summary>Verify the updated workload UID, generation, desired replica count and the checks on all owned pods.</summary>
     internal void AfterScale(string kind, V1ObjectMeta updated, OsScalePodsProbeConfig config)
     {
         using var http = PodEndpointChecks.CreateClient(discovered: true);
@@ -37,6 +38,7 @@ internal sealed class WorkloadEndpointHealth(Kubernetes api, string ns, ILogger 
             .GetResult();
     }
 
+    /// <summary>Resolve owners before deletion, then require replacement UIDs and healthy replicas within the same deadline.</summary>
     internal void Restart(OsRestartPodsConfig config)
     {
         using var http = PodEndpointChecks.CreateClient(discovered: true);

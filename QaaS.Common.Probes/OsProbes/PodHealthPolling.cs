@@ -7,6 +7,7 @@ using QaaS.Common.Probes.ConfigurationObjects.Os;
 
 namespace QaaS.Common.Probes.OsProbes;
 
+/// <summary>Shares endpoint polling deadlines, transient Kubernetes errors and per-pod HTTP/TCP checks across the OpenShift probes.</summary>
 internal static class PodHealthPolling
 {
     // A round returns null only when every target passes. Preparation (including deletion)

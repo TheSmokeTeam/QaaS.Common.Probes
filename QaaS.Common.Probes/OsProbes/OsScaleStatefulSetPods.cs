@@ -6,8 +6,12 @@ using QaaS.Common.Probes.Infrastructure.ProbeGlobalDict;
 namespace QaaS.Common.Probes.OsProbes;
 
 /// <summary>
-/// Probe that scales openshift statefulsets
-/// Enable WaitForPodEndpointHealth to require every desired replica (including surviving pods) to be Ready and pass its declared readiness and liveness checks in one round. HTTP requires exactly 200; TCP requires a connection. Scale-to-zero waits for all owned pods to disappear. Runner must be able to list pods, list ReplicaSets for Deployments, and reach each pod IP. The rollout timeout bounds the wait after the update; failure prevents publication of recovery data.
+/// Scales the named StatefulSet to DesiredNumberOfPods. By default the probe waits for the workload rollout.
+/// With WaitForPodEndpointHealth enabled, every desired replica, including surviving pods, must be Ready and
+/// pass its declared readiness and liveness checks in one round. HTTP(S) requires status 200 and TCP requires
+/// a connection to the pod IP. Scaling to zero waits for all owned pods to disappear.
+/// Runner must be able to get and update the StatefulSet and list its pods, and reach their endpoints.
+/// TimeoutWaitForDesiredStateSeconds bounds the wait after the update. Recovery data is saved only after success.
 /// </summary>
 /// <qaas-docs group="Cluster orchestration" subgroup="Scaling" />
 public class OsScaleStatefulSetPods : BaseOsUpdateStatefulSetWithGlobalDict<OsScalePodsProbeConfig>

@@ -5,6 +5,7 @@ using QaaS.Common.Probes.ConfigurationObjects.Os;
 
 namespace QaaS.Common.Probes.OsProbes;
 
+/// <summary>Polls label-selected pod endpoints and reconciles independent successes against current pod UIDs.</summary>
 internal static class LabelEndpointHealth
 {
     internal static async Task WaitAsync(
