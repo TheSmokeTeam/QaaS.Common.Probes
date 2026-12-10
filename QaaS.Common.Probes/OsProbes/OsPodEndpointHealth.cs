@@ -1,7 +1,4 @@
-using System.Diagnostics;
-using System.Net;
 using k8s;
-using k8s.Autorest;
 using QaaS.Common.Probes.ConfigurationObjects.Os;
 
 namespace QaaS.Common.Probes.OsProbes;
@@ -31,7 +28,6 @@ public class OsPodEndpointHealth : BaseOsProbeWithGlobalDict<OsPodEndpointHealth
     {
         using var api = Kubernetes!;
         using var http = PodEndpointChecks.CreateClient();
-        using var stop = new CancellationTokenSource();
         if (Configuration.ApplicationLabels is { } labels)
         {
             LabelEndpointHealth
@@ -45,123 +41,57 @@ public class OsPodEndpointHealth : BaseOsProbeWithGlobalDict<OsPodEndpointHealth
             Configuration.SuccessMode == EndpointSuccessMode.Independent
                 ? probes.Select(probe => new[] { probe })
                 : new[] { probes };
-        Task.WhenAll(groups.Select(group => WaitAsync(group, api, http, stop)))
+        var ns = Configuration.Openshift!.Namespace!;
+        PodHealthPolling
+            .AllAsync(groups, WaitForGroup, CancellationToken.None)
             .GetAwaiter()
             .GetResult();
-    }
 
-    /// <summary>Poll a group concurrently until it passes one round, or cancel the other groups on failure.</summary>
-    private async Task WaitAsync(
-        PodEndpointConfig[] group,
-        Kubernetes api,
-        HttpClient http,
-        CancellationTokenSource stop
-    )
-    {
-        var timeout = TimeSpan.FromSeconds(group.Min(p => p.TimeoutSeconds));
-        var started = Stopwatch.StartNew();
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-        var timer = PodEndpointChecks.ScheduleTimeoutAsync(deadline, timeout);
-        var interval = group.Max(p => p.PollIntervalMs);
-        var byPod = group.GroupBy(p => p.PodName!).ToArray();
-        var ns = Configuration.Openshift!.Namespace!;
-        string last = "awaiting initial checks";
-        try
+        async Task<bool> WaitForGroup(PodEndpointConfig[] group, CancellationToken token)
         {
-            while (started.Elapsed < timeout)
-            {
-                var observations = (
-                    await Task.WhenAll(byPod.Select(CheckPodAsync)).ConfigureAwait(false)
+            var byPod = group.ToLookup(p => p.PodName!);
+            var target =
+                $"Pod endpoints in {ns}: {string.Join(", ", group.Select(PodEndpointChecks.Describe))}";
+            await PodHealthPolling
+                .UntilAsync(
+                    target,
+                    group.Min(p => p.TimeoutSeconds),
+                    group.Max(p => p.PollIntervalMs),
+                    async ct =>
+                    {
+                        var failures = await PodHealthPolling
+                            .AllAsync(byPod, CheckNamedPod, ct)
+                            .ConfigureAwait(false);
+                        return PodHealthPolling.Failures(failures);
+                    },
+                    cancellation: token
                 )
-                    .SelectMany(results => results)
-                    .ToArray();
-                last = string.Join(", ", observations.Where(r => !r.Passed).Select(r => r.Detail));
-                if (observations.All(r => r.Passed) && started.Elapsed < timeout)
-                    return;
-                await Task.Delay(interval, deadline.Token).ConfigureAwait(false);
-            }
+                .ConfigureAwait(false);
+            return true;
         }
-        catch (OperationCanceledException)
-            when (!stop.IsCancellationRequested && deadline.IsCancellationRequested)
-        {
-            // Expiry during a pod read, endpoint request or delay is the same action failure.
-        }
-        finally
-        {
-            deadline.Cancel();
-            await timer.ConfigureAwait(false);
-        }
-        stop.Token.ThrowIfCancellationRequested();
-        stop.Cancel();
-        throw new TimeoutException(
-            $"Pod endpoints in {ns} exceeded {timeout.TotalSeconds}s: "
-                + $"{string.Join(", ", group.Select(PodEndpointChecks.Describe))}. Last observation: {last}."
-        );
 
-        // Read the pod IP once per round and share that snapshot across its endpoints.
-        async Task<(bool Passed, string Detail)[]> CheckPodAsync(
-            IGrouping<string, PodEndpointConfig> entries
-        )
-        {
-            try
-            {
-                var pod = await api
-                    .CoreV1.ReadNamespacedPodAsync(
-                        entries.Key,
-                        ns,
-                        cancellationToken: deadline.Token
-                    )
-                    .ConfigureAwait(false);
-                if (
-                    pod.Metadata?.DeletionTimestamp != null
-                    || string.IsNullOrEmpty(pod.Status?.PodIP)
-                )
-                    return [(false, $"{entries.Key}: terminating or awaiting IP")];
-                foreach (var entry in entries)
+        Task<string?> CheckNamedPod(
+            IGrouping<string, PodEndpointConfig> entries,
+            CancellationToken token
+        ) =>
+            PodHealthPolling.ObserveAsync(
+                async () =>
                 {
-                    if (
-                        entry.ContainerName != null
-                        && !pod.Spec.Containers.Any(c => c.Name == entry.ContainerName)
-                    )
-                        throw new InvalidOperationException(
-                            $"Pod {ns}/{entries.Key} has no container '{entry.ContainerName}'."
-                        );
-                }
-                var ip = IPAddress.Parse(pod.Status.PodIP);
-                return await Task.WhenAll(
-                        entries.Select(entry =>
-                            PodEndpointChecks.CheckEndpointAsync(entry, ip, http, deadline.Token)
+                    var pod = await api
+                        .CoreV1.ReadNamespacedPodAsync(entries.Key, ns, cancellationToken: token)
+                        .ConfigureAwait(false);
+                    return await PodHealthPolling
+                        .CheckPodAsync(
+                            pod,
+                            http,
+                            entries.ToArray(),
+                            token,
+                            requestedName: entries.Key
                         )
-                    )
-                    .ConfigureAwait(false);
-            }
-            catch (HttpOperationException ex)
-                when (ex.Response.StatusCode
-                        is HttpStatusCode.NotFound
-                            or HttpStatusCode.RequestTimeout
-                            or HttpStatusCode.TooManyRequests
-                    || (int)ex.Response.StatusCode >= 500
-                )
-            {
-                return [(false, $"{entries.Key}: pod API HTTP {(int)ex.Response.StatusCode}")];
-            }
-            catch (HttpRequestException)
-            {
-                return [(false, $"{entries.Key}: pod API connection failed")];
-            }
-            catch (OperationCanceledException) when (!deadline.IsCancellationRequested)
-            {
-                return [(false, $"{entries.Key}: pod API request timed out")];
-            }
-            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch
-            {
-                stop.Cancel();
-                throw;
-            }
-        }
+                        .ConfigureAwait(false);
+                },
+                token,
+                entries.Key
+            );
     }
 }

@@ -191,7 +191,7 @@ public class OsPodEndpointHealthTests
         );
         try
         {
-            Assert.That(() => probe.Run([], []), Throws.TypeOf<TimeoutException>());
+            Assert.That(() => probe.Run([], []), Throws.TypeOf<TimeoutException>().With.Message.Contains("request timed out"));
         }
         finally
         {

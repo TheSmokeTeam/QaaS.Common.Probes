@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using k8s;
 
 namespace QaaS.Common.Probes.Extensions;
@@ -6,7 +5,6 @@ namespace QaaS.Common.Probes.Extensions;
 /// <summary>
 /// Contains extension functions for kubernetes client
 /// </summary>
-[ExcludeFromCodeCoverage]
 public static class KubernetesClientExtensions
 {
     /// <summary>
@@ -47,19 +45,11 @@ public static class KubernetesClientExtensions
         using var webSocket = await kubernetesClient.WebSocketNamespacedPodExecAsync(podName, @namespace, execCommand,
             containerName, false, false);
 
-        // duplicating the stream of the command
-        var demux = new StreamDemuxer(webSocket);
+        using var demux = new StreamDemuxer(webSocket);
+        // Register stdout before an already-buffered frame can be dispatched.
+        await using var stdOut = demux.GetStream(1, null);
         demux.Start();
-
-        // copying the stdout into the output stream
-        byte? index = 1;
-        await using var stdOut = demux.GetStream(index, null);
-        var buffer = new byte[8192];
-        int bytesRead;
-
-        while ((bytesRead = await stdOut.ReadAsync(buffer.AsMemory(0, buffer.Length), CancellationToken.None)) > 0)
-            await outputStream.WriteAsync(buffer.AsMemory(0, bytesRead), CancellationToken.None);
-
+        await stdOut.CopyToAsync(outputStream);
         await outputStream.FlushAsync(CancellationToken.None);
     }
 }

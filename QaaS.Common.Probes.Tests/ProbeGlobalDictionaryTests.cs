@@ -396,6 +396,90 @@ public class ProbeGlobalDictionaryTests
         Assert.That(reader.Configuration.DesiredNumberOfPods, Is.EqualTo(3));
     }
 
+    [TestCase("Deployment", "image")]
+    [TestCase("StatefulSet", "image")]
+    [TestCase("Deployment", "resources")]
+    [TestCase("StatefulSet", "resources")]
+    [TestCase("Deployment", "environment", true)]
+    [TestCase("Deployment", "environment")]
+    [TestCase("StatefulSet", "environment", true)]
+    [TestCase("StatefulSet", "environment")]
+    [TestCase("Deployment", "scale")]
+    [TestCase("StatefulSet", "scale")]
+    public void ChangeAndRestoreWorkload(string kind, string operation, bool named = false)
+    {
+        using var api = new TestHttpServer();
+        var context = CreateContext(Guid.NewGuid().ToString(), operation);
+        var path = $"/apis/apps/v1/namespaces/testing/{kind.ToLowerInvariant()}s/orders";
+        var workload = System.Text.Json.Nodes.JsonNode.Parse("""
+            {"metadata":{"name":"orders","generation":2},"spec":{"replicas":1,"template":{"spec":{"containers":[
+                {"name":"app","image":"old","env":[{"name":"TAG","value":"old"}],
+                 "resources":{"limits":{"cpu":"1","memory":"2Gi"},"requests":{"cpu":"500m","memory":"1Gi"}}},
+                {"name":"sidecar","image":"sidecar"}]}}},
+             "status":{"replicas":1,"readyReplicas":1,"updatedReplicas":1,"availableReplicas":1,"observedGeneration":2}}
+            """)!;
+        var config = new Dictionary<string, object>
+        {
+            ["UseGlobalDict"] = true, ["ReplicaSetName"] = "orders",
+            ["Openshift"] = new Openshift { Cluster = api.BaseAddress, Namespace = "testing", Username = "test", Password = "test" },
+            ["IntervalBetweenDesiredStateChecksMs"] = 1,
+        };
+        if (named || operation is "image" or "resources") config["ContainerName"] = "app";
+        var (key, value) = operation switch
+        {
+            "image" => ("DesiredImage", (object)"new"),
+            "resources" => ("DesiredResources", new Resources { Limits = new() { Cpu = "2", Memory = "3Gi" }, Requests = new() { Cpu = "1", Memory = "2Gi" } }),
+            "environment" => ("EnvVarsToUpdate", new Dictionary<string, string> { ["TAG"] = "new" }),
+            _ => ("DesiredNumberOfPods", 2),
+        };
+        foreach (var restoring in new[] { false, true })
+        {
+            var settings = new Dictionary<string, object>(config);
+            if (!restoring) settings[key] = value;
+            OsPodEndpointHealthTests.Authenticate(api);
+            api.EnqueueJsonResponse("GET", path, workload.ToJsonString());
+            api.Enqueue(async ctx =>
+            {
+                Assert.That(ctx.Request.HttpMethod, Is.EqualTo("PUT"));
+                Assert.That(ctx.Request.Url!.AbsolutePath, Is.EqualTo(path));
+                using var reader = new StreamReader(ctx.Request.InputStream);
+                workload = System.Text.Json.Nodes.JsonNode.Parse(await reader.ReadToEndAsync())!;
+                var replicas = (int)workload["spec"]!["replicas"]!;
+                foreach (var field in new[] { "replicas", "readyReplicas", "updatedReplicas", "availableReplicas" })
+                    workload["status"]![field] = replicas;
+                await TestHttpServer.WriteResponseAsync(ctx.Response, workload.ToJsonString(), System.Net.HttpStatusCode.OK);
+            });
+            api.Enqueue(ctx => TestHttpServer.WriteResponseAsync(ctx.Response, workload.ToJsonString(), System.Net.HttpStatusCode.OK));
+            QaaS.Framework.SDK.Hooks.Probe.IProbe probe = (kind, operation) switch
+            {
+                ("Deployment", "image") => new OsUpdateDeploymentImage { Context = context },
+                ("StatefulSet", "image") => new OsUpdateStatefulSetImage { Context = context },
+                ("Deployment", "resources") => new OsUpdateDeploymentResources { Context = context },
+                ("StatefulSet", "resources") => new OsUpdateStatefulSetResources { Context = context },
+                ("Deployment", "environment") => new OsChangeDeploymentEnvVars { Context = context },
+                ("StatefulSet", "environment") => new OsChangeStatefulSetEnvVars { Context = context },
+                ("Deployment", _) => new OsScaleDeploymentPods { Context = context },
+                _ => new OsScaleStatefulSetPods { Context = context },
+            };
+            using var disposable = (IDisposable)probe;
+            using var scope = EnterProbeExecutionScope("session", restoring ? "restore" : "mutate");
+            using var json = new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(settings));
+            Assert.That(probe.LoadAndValidateConfiguration(new ConfigurationBuilder().AddJsonStream(json).Build()), Is.Empty);
+            probe.Run([], []);
+            var spec = workload["spec"]!;
+            var app = spec["template"]!["spec"]!["containers"]![0]!;
+            var observed = operation switch
+            {
+                "image" => app["image"]!.ToString(),
+                "resources" => app["resources"]!["limits"]!["cpu"]!.ToString(),
+                "environment" => app["env"]![0]!["value"]!.ToString(),
+                _ => spec["replicas"]!.ToString(),
+            };
+            var expected = operation is "resources" or "scale" ? (restoring ? "1" : "2") : (restoring ? "old" : "new");
+            Assert.That(observed, Is.EqualTo(expected));
+        }
+    }
+
     private static InternalContext CreateContext(string executionId, string caseName)
     {
         return new InternalContext
@@ -452,4 +536,41 @@ public class ProbeGlobalDictionaryTests
             activity.Stop();
         }
     }
+
+    [Test]
+    public void ConfigMapCanRestoreValuesFromTheSession()
+    {
+        using var api = new TestHttpServer();
+        var context = CreateContext(Guid.NewGuid().ToString(), "map");
+        var yaml = "key: old";
+        var config = new Dictionary<string,object>
+        {
+            ["UseGlobalDict"] = true, ["ConfigMapName"] = "settings", ["ConfigMapYamlFileName"] = "config.yaml",
+            ["Openshift"] = new Openshift { Cluster = api.BaseAddress, Namespace = "testing", Username = "test", Password = "test" },
+        };
+        foreach (var restore in new[] { false, true })
+        {
+            using var scope = EnterProbeExecutionScope("session", restore ? "restore" : "edit");
+            if (restore) config.Remove("ValuesToEdit");
+            else config["ValuesToEdit"] = new Dictionary<string, object> { ["key"] = "new" };
+            using var probe = new OsEditYamlConfigMap { Context = context };
+            using var json = new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(config));
+            Assert.That(probe.LoadAndValidateConfiguration(new ConfigurationBuilder().AddJsonStream(json).Build()), Is.Empty);
+            OsPodEndpointHealthTests.Authenticate(api);
+            var path = "/api/v1/namespaces/testing/configmaps/settings";
+            var response = System.Text.Json.JsonSerializer.Serialize(new { metadata = new { name = "settings" },
+                data = new Dictionary<string,string> { ["config.yaml"] = yaml } });
+            api.EnqueueJsonResponse("GET", path, response);
+            api.EnqueueJsonResponse("PUT", path, response, assertBody: body =>
+                yaml = System.Text.Json.JsonDocument.Parse(body).RootElement.GetProperty("data").GetProperty("config.yaml").GetString()!);
+            probe.Run([], []);
+            Assert.That(yaml.Trim(), Is.EqualTo(restore ? "key: old" : "key: new"));
+        }
+        using var missing = new OsEditYamlConfigMap { Context = context };
+        config.Remove("ConfigMapName");
+        using var missingJson = new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(config));
+        using var separate = EnterProbeExecutionScope("other-session","missing");
+        missing.LoadAndValidateConfiguration(new ConfigurationBuilder().AddJsonStream(missingJson).Build());
+    }
+
 }

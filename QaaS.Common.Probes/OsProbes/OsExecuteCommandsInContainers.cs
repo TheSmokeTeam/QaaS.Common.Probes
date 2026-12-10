@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using k8s;
 using k8s.Autorest;
@@ -20,8 +19,7 @@ public class OsExecuteCommandsInContainers : BaseOsProbe<OsExecuteCommandsInCont
     {
         var pods = Configuration.ApplicationLabels!
             .SelectMany(label => GetAllPods(label).Items)
-            .GroupBy(pod => $"{pod.Namespace()}/{pod.Name()}", StringComparer.Ordinal)
-            .Select(group => group.First())
+            .DistinctBy(pod => (pod.Namespace(), pod.Name()))
             .ToList();
 
         // if no pods were found skip rest of the function
@@ -50,7 +48,6 @@ public class OsExecuteCommandsInContainers : BaseOsProbe<OsExecuteCommandsInCont
         }
     }
 
-    [ExcludeFromCodeCoverage]
     protected virtual string ExecuteCommands(V1Pod pod, string containerName)
     {
         // Request a non-TTY exec session so Kubernetes keeps stdout/stderr/status on separate channels and

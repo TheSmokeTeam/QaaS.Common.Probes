@@ -45,8 +45,7 @@ public class OsRestartPods : BaseOsProbe<OsRestartPodsConfig>
         }
 
         var podsToRestart = podsList.SelectMany(pods => pods.Items)
-            .GroupBy(pod => $"{pod.Namespace()}/{pod.Name()}", StringComparer.Ordinal)
-            .Select(group => group.First())
+            .DistinctBy(pod => (pod.Namespace(), pod.Name()))
             .ToList();
         var totalPodCount = podsToRestart.Count;
         Context.Logger.LogInformation("Found {NumberOfPods} pods for given labels {GivenLabels}",

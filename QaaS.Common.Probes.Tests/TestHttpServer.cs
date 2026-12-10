@@ -110,7 +110,7 @@ internal sealed class TestHttpServer : IDisposable
             {
                 break;
             }
-            catch (ObjectDisposedException)
+            catch (InvalidOperationException) when (!_listener.IsListening)
             {
                 break;
             }
@@ -123,11 +123,16 @@ internal sealed class TestHttpServer : IDisposable
             }
 
             var handler = _handlers.Dequeue();
-            await handler(context);
+            try { await handler(context); }
+            catch
+            {
+                context.Response.Abort();
+                throw;
+            }
         }
     }
 
-    private static async Task WriteResponseAsync(HttpListenerResponse response, string responseBody,
+    internal static async Task WriteResponseAsync(HttpListenerResponse response, string responseBody,
         HttpStatusCode statusCode)
     {
         response.StatusCode = (int)statusCode;

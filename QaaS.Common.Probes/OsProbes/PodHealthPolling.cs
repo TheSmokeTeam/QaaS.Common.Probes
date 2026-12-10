@@ -33,31 +33,15 @@ internal static class PodHealthPolling
             while (elapsed.Elapsed < timeout)
             {
                 deadline.Token.ThrowIfCancellationRequested();
-                try
+                var failure = await ObserveAsync(() => check(deadline.Token), deadline.Token)
+                    .ConfigureAwait(false);
+                last = failure ?? "deadline elapsed during check";
+                if (failure == null)
                 {
-                    var failure = await check(deadline.Token).ConfigureAwait(false);
+                    if (elapsed.Elapsed >= timeout)
+                        break;
                     deadline.Token.ThrowIfCancellationRequested();
-                    if (failure == null && elapsed.Elapsed < timeout)
-                        return;
-                    last = failure ?? "deadline elapsed during check";
-                }
-                catch (HttpOperationException e)
-                    when (e.Response.StatusCode
-                            is HttpStatusCode.NotFound
-                                or HttpStatusCode.TooManyRequests
-                                or HttpStatusCode.RequestTimeout
-                        || (int)e.Response.StatusCode >= 500
-                    )
-                {
-                    last = $"Kubernetes returned HTTP {(int)e.Response.StatusCode}";
-                }
-                catch (HttpRequestException e)
-                {
-                    last = $"Kubernetes connection failed ({e.HttpRequestError})";
-                }
-                catch (OperationCanceledException) when (!deadline.IsCancellationRequested)
-                {
-                    last = "Kubernetes request timed out";
+                    return;
                 }
                 await Task.Delay(interval, deadline.Token).ConfigureAwait(false);
             }
@@ -72,6 +56,42 @@ internal static class PodHealthPolling
         throw new TimeoutException(
             $"{target} did not reach endpoint health within {seconds}s. Last observation: {last}."
         );
+    }
+
+    internal static async Task<string?> ObserveAsync(
+        Func<Task<string?>> check,
+        CancellationToken token,
+        string source = "Kubernetes"
+    )
+    {
+        try
+        {
+            return await check().ConfigureAwait(false);
+        }
+        catch (HttpOperationException e)
+            when (e.Response.StatusCode
+                    is HttpStatusCode.NotFound
+                        or HttpStatusCode.TooManyRequests
+                        or HttpStatusCode.RequestTimeout
+                || (int)e.Response.StatusCode >= 500
+            )
+        {
+            return $"{source} returned HTTP {(int)e.Response.StatusCode}";
+        }
+        catch (HttpRequestException e)
+        {
+            return $"{source} connection failed ({e.HttpRequestError})";
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return $"{source} request timed out";
+        }
+    }
+
+    internal static string? Failures(IEnumerable<string?> observations)
+    {
+        var failures = string.Join(", ", observations.Where(s => s != null));
+        return failures.Length == 0 ? null : failures;
     }
 
     /// <summary>Cancel sibling network operations promptly on a permanent validation or API error.</summary>
@@ -128,47 +148,48 @@ internal static class PodHealthPolling
         HttpClient http,
         PodEndpointConfig[]? templates,
         CancellationToken token,
-        HashSet<int>? passed = null
+        HashSet<int>? passed = null,
+        string? requestedName = null
     )
     {
-        if (
-            pod.Metadata.DeletionTimestamp != null
-            || !IPAddress.TryParse(pod.Status?.PodIP, out var ip)
-        )
-            return $"{pod.Name()} terminating or awaiting pod IP";
+        var name = requestedName ?? pod.Name();
+        var address = pod.Status?.PodIP;
+        if (pod.Metadata?.DeletionTimestamp != null || string.IsNullOrEmpty(address))
+            return $"{name} terminating or awaiting pod IP";
+        if (!IPAddress.TryParse(address, out var ip))
+        {
+            if (requestedName != null)
+                throw new FormatException($"Invalid pod IP address for {name}.");
+            return $"{name} terminating or awaiting pod IP";
+        }
         var endpoints =
             templates == null
                 ? Discover(pod).ToArray()
                 : templates
                     .Select(t =>
-                        (
-                            Entry: t with
-                            {
-                                PodName = pod.Name(),
-                            },
-                            Headers: (IList<V1HTTPHeader>?)null
-                        )
+                        (Entry: t with { PodName = name }, Headers: (IList<V1HTTPHeader>?)null)
                     )
                     .ToArray();
         if (endpoints.Length == 0)
             throw new InvalidOperationException(
                 $"{pod.Name()} has no HTTP or TCP readiness or liveness probe."
             );
+        foreach (var (entry, _) in endpoints)
+            if (
+                templates != null
+                && entry.ContainerName != null
+                && !pod.Spec.Containers.Any(c => c.Name == entry.ContainerName)
+            )
+                throw new InvalidOperationException(
+                    $"Pod {name} has no container '{entry.ContainerName}'."
+                );
+
         var results = await AllAsync(
                 Enumerable.Range(0, endpoints.Length),
                 async (index, ct) =>
                 {
                     var endpoint = endpoints[index];
                     var entry = endpoint.Entry;
-                    if (
-                        entry.ContainerName != null
-                        && templates != null
-                        && !pod.Spec.Containers.Any(c => c.Name == entry.ContainerName)
-                    )
-                        throw new InvalidOperationException(
-                            $"Pod {pod.Name()} has no container '{entry.ContainerName}'."
-                        );
-
                     if (passed?.Contains(index) == true)
                         return (Index: index, Failure: (string?)null);
                     var result = await PodEndpointChecks
@@ -181,7 +202,7 @@ internal static class PodHealthPolling
             .ConfigureAwait(false);
         foreach (var result in results.Where(r => r.Failure == null))
             passed?.Add(result.Index);
-        return results.FirstOrDefault(r => r.Failure != null).Failure;
+        return Failures(results.Select(r => r.Failure));
     }
 
     private static IEnumerable<(PodEndpointConfig Entry, IList<V1HTTPHeader>? Headers)> Discover(

@@ -294,4 +294,53 @@ public class OsProbeLogicTests
             }
         };
     }
+
+    [TestCase(typeof(TestableDeploymentAvailabilityProbe), typeof(V1Deployment))]
+    [TestCase(typeof(OsScaleDeploymentPods), typeof(V1Deployment))]
+    [TestCase(typeof(TestableStatefulSetAvailabilityProbe), typeof(V1StatefulSet))]
+    [TestCase(typeof(OsScaleStatefulSetPods), typeof(V1StatefulSet))]
+    public void BaseClassesReadGenerationOnlyWhenTheManifestProvidesIt(Type probeType, Type resourceType)
+    {
+        using var probe = (IDisposable)Activator.CreateInstance(probeType)!;
+        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var generation = probeType.GetMethod("GetReplicaSetGeneration", flags)!;
+        var observed = probeType.GetMethod("GetObservedGeneration", flags)!;
+        var empty = Activator.CreateInstance(resourceType)!;
+        Assert.That(generation.Invoke(probe, [empty]), Is.Null);
+        Assert.That(observed.Invoke(probe, [empty]), Is.Null);
+        object resource = resourceType == typeof(V1Deployment)
+            ? new V1Deployment { Metadata = new() { Generation = 3 }, Status = new() { ObservedGeneration = 2 } }
+            : new V1StatefulSet { Metadata = new() { Generation = 3 }, Status = new() { ObservedGeneration = 2 } };
+        Assert.That(generation.Invoke(probe, [resource]), Is.EqualTo(3));
+        Assert.That(observed.Invoke(probe, [resource]), Is.EqualTo(2));
+    }
+
+    private sealed class OptionalRecoveryProbe(bool capture) : BaseOsUpdateDeploymentWithGlobalDict<OsUpdatePodsProbeConfig>
+    {
+        public void Update() => RunOsProbe();
+        protected override V1Deployment ReadReplicaSet() => new() { Spec = new(), Status = new() };
+        protected override V1Deployment UpdateReplicaSet(V1Deployment resource) => resource;
+        protected override object? BuildRecoveryConfigurationPatch(V1Deployment resource) =>
+            capture ? new { DesiredNumberOfPods = 0 } : base.BuildRecoveryConfigurationPatch(resource);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void OptionalRecoveryCanOmitThePatchOrAlias(bool capture)
+    {
+        new OsRestartPods().Dispose();
+        using var probe = new OptionalRecoveryProbe(capture) { Context = Globals.Context, Configuration = new()
+            { UseGlobalDict = true, IntervalBetweenDesiredStateChecksMs = 0 } };
+        Assert.DoesNotThrow(probe.Update);
+    }
+
+    [TestCase(0, true, true)]
+    [TestCase(1, true, false)]
+    [TestCase(0, false, false)]
+    public void ExplicitUnavailableCountIsInterpretedInTheSelectedMode(int unavailable, bool allowZero, bool expected)
+    {
+        var d = new V1Deployment { Status = new() { UnavailableReplicas = unavailable }, Spec = new() };
+        Assert.That(WorkloadRollout.IsAvailable(d, Globals.Logger, "orders", allowZero), Is.EqualTo(expected));
+    }
+
 }

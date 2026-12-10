@@ -142,6 +142,16 @@ public class OsRestartPodsTests
         Assert.That(exception.InnerException!.Message, Does.Contain("statefulsets failed"));
     }
 
+    [TestCase("{\"items\":[]}", null)]
+    [TestCase("{\"items\":[{\"status\":{\"conditions\":[{\"type\":\"Progressing\",\"status\":\"False\"}]}}]}", true)]
+    public void EmptyOrUnrelatedDeploymentConditionsAreNotUnavailability(string list, bool? expected)
+    {
+        using var api = new TestHttpServer();
+        using var probe = CreateProbe(api.CreateKubernetesClient(), ["app=orders"]);
+        api.EnqueueJsonResponse("GET", "/apis/apps/v1/namespaces/namespace/deployments", list);
+        Assert.That(InvokePrivateMethod(probe, "AreDeploymentsReady"), Is.EqualTo(expected));
+    }
+
     private static object? InvokePrivateMethod(object target, string methodName)
     {
         var method = typeof(OsRestartPods).GetMethod(methodName, BindingFlags.Instance | BindingFlags.NonPublic)!;

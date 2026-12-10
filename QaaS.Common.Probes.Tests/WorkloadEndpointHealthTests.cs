@@ -430,4 +430,297 @@ public class WorkloadEndpointHealthTests
             Throws.TypeOf<TimeoutException>().With.Message.Contains("no matching pods")
         );
     }
+
+    [TestCase("no owner", "no controller")]
+    [TestCase("job", "Unsupported restart controller")]
+    [TestCase("wrong rs", "no owning Deployment")]
+    [TestCase("standalone rs", "no owning Deployment")]
+    [TestCase("wrong parent", "no owning Deployment")]
+    [TestCase("replaced deployment", "owner of the selected pods changed")]
+    public void RestartChecksControllerIdentityBeforeDeleting(string scenario, string message)
+    {
+        using var api = new TestHttpServer();
+        using var probe = new OsRestartPods
+        {
+            Context = Globals.Context,
+            Configuration = new()
+            {
+                Openshift = Login(api),
+                ApplicationLabels = ["app=orders"],
+                WaitForPodEndpointHealth = true,
+            },
+        };
+        var refs = scenario switch
+        {
+            "no owner" => Array.Empty<object>(),
+            "job" => [Owner("Job", "job")],
+            _ => [Owner("ReplicaSet", "rs")],
+        };
+        object Replica(string uid) =>
+            new
+            {
+                metadata = new
+                {
+                    uid,
+                    name = uid,
+                    ownerReferences = refs,
+                },
+            };
+        api.EnqueueJsonResponse("GET", Pods, List("PodList", Replica("one"), Replica("two")));
+        if (scenario is not ("no owner" or "job"))
+        {
+            var parent = scenario switch
+            {
+                "standalone rs" => Array.Empty<object>(),
+                "wrong parent" => [Owner("Job", "job")],
+                _ => [Owner("Deployment", "previous")],
+            };
+            api.EnqueueJsonResponse(
+                "GET",
+                Sets + "/orders",
+                JsonSerializer.Serialize(
+                    new
+                    {
+                        metadata = new
+                        {
+                            uid = scenario == "wrong rs" ? "other" : "rs",
+                            ownerReferences = parent,
+                        },
+                    }
+                )
+            );
+            if (scenario == "replaced deployment")
+                api.EnqueueJsonResponse("GET", Deploy, Workload("Deployment", 2));
+        }
+        Assert.That(
+            () => probe.Run([], []),
+            Throws.InvalidOperationException.With.Message.Contains(message)
+        );
+    }
+
+    [TestCase("replaced", "was replaced")]
+    [TestCase("unknown selector", "Unknown workload selector operator")]
+    public void ReplacedWorkloadAndInvalidSelectorFailImmediately(string scenario, string message)
+    {
+        using var api = new TestHttpServer();
+        using var client = api.CreateKubernetesClient();
+        var json = System.Text.Json.Nodes.JsonNode.Parse(Workload("StatefulSet", 1))!;
+        if (scenario == "unknown selector")
+            json["spec"]!["selector"]!["matchExpressions"]![0]!["operator"] = "Bad";
+        else
+            json["metadata"]!["uid"] = "replacement";
+        api.EnqueueJsonResponse("GET", Sts, json.ToJsonString());
+        var wait = new WorkloadEndpointHealth(client, "testing", Globals.Logger);
+        Assert.That(
+            () =>
+                wait.AfterScale(
+                    "StatefulSet",
+                    new() { Name = "orders", Uid = "workload" },
+                    new() { DesiredNumberOfPods = 1 }
+                ),
+            Throws.InvalidOperationException.With.Message.Contains(message)
+        );
+    }
+
+    [TestCase("Deployment")]
+    [TestCase("StatefulSet")]
+    public void ScaleWaitsThroughPartialControllerAndPodStatus(string kind)
+    {
+        using var api = new TestHttpServer();
+        using var client = api.CreateKubernetesClient();
+        using var app = new TestHttpServer();
+        using var tcp = new TcpListener(IPAddress.Loopback, 0);
+        tcp.Start();
+        var path = kind == "Deployment" ? Deploy : Sts;
+        foreach (
+            var snapshot in new[]
+            {
+                "absent status",
+                "zero",
+                "wrong desired",
+                "behind current",
+                "behind update",
+                "count",
+                "terminating",
+                "missing status",
+                "missing conditions",
+                "not ready",
+                "ready",
+            }
+        )
+        {
+            var json = System.Text.Json.Nodes.JsonNode.Parse(
+                Workload(
+                    kind,
+                    snapshot switch
+                    {
+                        "zero" => 0,
+                        "wrong desired" => 2,
+                        _ => 1,
+                    }
+                )
+            )!;
+            if (snapshot == "absent status")
+                json["status"] = null;
+            if (snapshot == "behind current")
+                json["metadata"]!["generation"] = 3;
+            if (snapshot == "behind update")
+            {
+                json["metadata"]!["generation"] = null;
+                json["status"]!["observedGeneration"] = 1;
+            }
+            if (snapshot == "absent status")
+                json["spec"]!["replicas"] = null;
+            if (
+                snapshot
+                is "count"
+                    or "terminating"
+                    or "missing status"
+                    or "missing conditions"
+                    or "not ready"
+                    or "ready"
+            )
+            {
+                json["spec"]!["selector"] =
+                    snapshot == "count"
+                        ? new System.Text.Json.Nodes.JsonObject()
+                        : System.Text.Json.Nodes.JsonNode.Parse(
+                            """{"matchExpressions":[{"key":"a","operator":"Exists"},{"key":"b","operator":"DoesNotExist"},{"key":"c","operator":"NotIn","values":["d"]}]}"""
+                        );
+            }
+            api.EnqueueJsonResponse("GET", path, json.ToJsonString());
+            if (
+                snapshot
+                is "absent status"
+                    or "zero"
+                    or "wrong desired"
+                    or "behind current"
+                    or "behind update"
+            )
+                continue;
+            var owner =
+                kind == "Deployment" ? Owner("ReplicaSet", "rs") : Owner("StatefulSet", "workload");
+            if (kind == "Deployment")
+                api.EnqueueJsonResponse(
+                    "GET",
+                    Sets,
+                    List(
+                        "ReplicaSetList",
+                        new { metadata = new { uid = "unowned" } },
+                        new
+                        {
+                            metadata = new
+                            {
+                                uid = "rs",
+                                ownerReferences = new[] { Owner(kind, "workload") },
+                            },
+                        }
+                    )
+                );
+            var pod = JsonSerializer.SerializeToNode(
+                Pod(
+                    "pod",
+                    "uid",
+                    owner,
+                    new Uri(app.BaseAddress).Port,
+                    ((IPEndPoint)tcp.LocalEndpoint).Port
+                )
+            )!;
+            if (snapshot == "terminating")
+                pod["metadata"]!["deletionTimestamp"] = DateTime.UtcNow;
+            if (snapshot == "missing status")
+                pod["status"] = null;
+            if (snapshot == "missing conditions")
+                pod["status"]!["conditions"] = null;
+            if (snapshot == "not ready")
+                pod["status"]!["conditions"] = System.Text.Json.Nodes.JsonNode.Parse(
+                    """[{"type":"Running","status":"True"},{"type":"Ready","status":"False"}]"""
+                );
+            api.EnqueueJsonResponse(
+                "GET",
+                Pods,
+                snapshot == "count"
+                    ? List("PodList", new { metadata = new { name = "unowned" } })
+                    : List("PodList", pod),
+                assertRequest: req =>
+                    Assert.That(
+                        req.QueryString["labelSelector"] ?? "",
+                        Is.EqualTo(snapshot == "count" ? "" : "a,!b,c notin (d)")
+                    )
+            );
+        }
+        app.EnqueueJsonResponse("GET", "/ready", "ok");
+        new WorkloadEndpointHealth(client, "testing", Globals.Logger).AfterScale(
+            kind,
+            new()
+            {
+                Name = "orders",
+                Uid = "workload",
+                Generation = 2,
+            },
+            new()
+            {
+                DesiredNumberOfPods = 1,
+                TimeoutWaitForDesiredStateSeconds = 5,
+                IntervalBetweenDesiredStateChecksMs = 1,
+            }
+        );
+        Assert.That(tcp.Pending(), Is.True);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void IndependentSelectionRechecksMembershipAfterAllChecksPass(bool terminating)
+    {
+        using var api = new TestHttpServer();
+        using var app = new TestHttpServer();
+        using var probe = new OsPodEndpointHealth
+        {
+            Context = Globals.Context,
+            Configuration = new()
+            {
+                Openshift = Login(api),
+                ApplicationLabels = ["app=orders"],
+                SuccessMode = EndpointSuccessMode.Independent,
+                Probes = new[] { "/ready", "/live" }
+                    .Select(path => new PodEndpointConfig
+                    {
+                        TimeoutSeconds = 5,
+                        PollIntervalMs = 1,
+                        Scheme = new()
+                        {
+                            Http = new() { Path = path, Port = new Uri(app.BaseAddress).Port },
+                        },
+                    })
+                    .ToArray(),
+            },
+        };
+        object Replica(bool deleting) =>
+            new
+            {
+                metadata = new
+                {
+                    name = "orders",
+                    uid = "uid",
+                    deletionTimestamp = deleting ? DateTime.UtcNow : (DateTime?)null,
+                },
+                status = new { podIP = "127.0.0.1" },
+            };
+        var live = List("PodList", Replica(false));
+        api.EnqueueJsonResponse("GET", Pods, live);
+        api.EnqueueJsonResponse("GET", Pods, live);
+        api.EnqueueJsonResponse(
+            "GET",
+            Pods,
+            terminating ? List("PodList", Replica(true)) : List("PodList")
+        );
+        var reconciled = false;
+        api.EnqueueJsonResponse("GET", Pods, live, assertRequest: _ => reconciled = true);
+        for (var i = 0; i < 2; i++)
+            app.Enqueue(ctx =>
+                TestHttpServer.WriteResponseAsync(ctx.Response, "ok", HttpStatusCode.OK)
+            );
+        probe.Run([], []);
+        Assert.That(reconciled, Is.True);
+    }
 }

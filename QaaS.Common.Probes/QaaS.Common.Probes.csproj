@@ -37,4 +37,7 @@
     </ItemGroup>
 
 
+    <ItemGroup>
+        <InternalsVisibleTo Include="QaaS.Common.Probes.Tests" />
+    </ItemGroup>
 </Project>

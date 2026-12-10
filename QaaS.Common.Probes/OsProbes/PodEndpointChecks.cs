@@ -111,11 +111,12 @@ internal static class PodEndpointChecks
     /// <summary>Arm a cancellable deadline, including durations longer than a single .NET timer supports.</summary>
     internal static async Task ScheduleTimeoutAsync(
         CancellationTokenSource source,
-        TimeSpan timeout
+        TimeSpan timeout,
+        int sliceMilliseconds = int.MaxValue
     )
     {
         var start = Stopwatch.GetTimestamp();
-        var slice = TimeSpan.FromMilliseconds(int.MaxValue);
+        var slice = TimeSpan.FromMilliseconds(sliceMilliseconds);
         var remaining = timeout;
         while (remaining > slice)
         {
