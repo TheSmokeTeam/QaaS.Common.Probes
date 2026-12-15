@@ -1,4 +1,6 @@
+using k8s.Models;
 using Microsoft.Extensions.Configuration;
+using QaaS.Common.Probes.Extensions;
 using QaaS.Common.Probes.ConfigurationObjects.Os;
 using QaaS.Common.Probes.Infrastructure.ProbeGlobalDict;
 
@@ -15,8 +17,8 @@ public abstract class BaseOsUpdatePodsProbeWithGlobalDict<TOsUpdatePodsProbeConf
 {
     protected override void RunOsProbe()
     {
-        var recoveryConfigurationPatch = WorkloadRollout.UpdateAndWait(this, ReadReplicaSet, UpdateReplicaSet,
-            GetReplicaSetGeneration, GetObservedGeneration, IsReplicaSetAvailable, BuildRecoveryConfigurationPatch, EndpointHealthWait);
+        var recoveryConfigurationPatch = WorkloadRollout.UpdateAndWait(this, Kubernetes!, ReadReplicaSet, UpdateReplicaSet,
+            GetReplicaSetGeneration, GetObservedGeneration, IsReplicaSetAvailable, BuildRecoveryConfigurationPatch, RestartPods);
 
         // Recovery payloads are written only after the mutation converges so later probes never restore a half-applied state.
         // The alias path is computed lazily so legacy direct Run() tests keep working when global-dictionary support is disabled.
@@ -30,7 +32,15 @@ public abstract class BaseOsUpdatePodsProbeWithGlobalDict<TOsUpdatePodsProbeConf
         }
     }
 
-    private protected virtual Action<TReplicaSet>? EndpointHealthWait => null;
+    /// <summary>New restart variants force a fresh pod template even when the requested values already match.</summary>
+    private protected virtual bool RestartPods => false;
+
+    private protected void PrepareRollout(V1PodTemplateSpec template)
+    {
+        // Environment edits already stamp the template as part of their existing update.
+        if (Configuration is not OsChangeEnvVarsConfig)
+            template.TouchReplicaSetTemplate();
+    }
 
     protected abstract bool IsReplicaSetAvailable(TReplicaSet replicaSet);
 

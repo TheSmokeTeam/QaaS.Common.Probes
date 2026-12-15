@@ -29,8 +29,9 @@ jobs:
           kubectl create namespace qaas-test
           kubectl -n qaas-test create serviceaccount probes
           kubectl -n qaas-test create rolebinding probes --clusterrole=edit --serviceaccount=qaas-test:probes
+          kubectl -n qaas-test create configmap settings --from-literal=ConfigMap.yml='feature: old' --from-literal=mode=old
           kubectl -n qaas-test create deployment orders --image=nginx:alpine
-          kubectl -n qaas-test patch deploy orders --type=strategic -p '{"spec":{"template":{"spec":{"containers":[{"name":"nginx","readinessProbe":{"httpGet":{"path":"/","port":80}},"livenessProbe":{"tcpSocket":{"port":80}}}]}}}}'
+          kubectl -n qaas-test patch deploy orders --type=strategic -p '{"spec":{"template":{"spec":{"containers":[{"name":"nginx","env":[{"name":"MODE","valueFrom":{"configMapKeyRef":{"name":"settings","key":"mode"}}},{"name":"SETTINGS","valueFrom":{"configMapKeyRef":{"name":"settings","key":"ConfigMap.yml"}}}],"readinessProbe":{"httpGet":{"path":"/","port":80}},"livenessProbe":{"tcpSocket":{"port":80}}}]}}}}'
           kubectl -n qaas-test get deploy orders -o json | jq '{
             apiVersion,kind:"StatefulSet",metadata:{name:"ledger"},spec:{
               serviceName:"ledger",replicas:1,selector:{matchLabels:{app:"ledger"}},

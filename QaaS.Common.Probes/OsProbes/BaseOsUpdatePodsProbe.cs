@@ -7,7 +7,7 @@ public abstract class
     where TOsUpdatePodsProbeConfig : OsUpdatePodsProbeConfig, new()
 {
     protected override void RunOsProbe()
-        => WorkloadRollout.UpdateAndWait(this, ReadReplicaSet, UpdateReplicaSet,
+        => WorkloadRollout.UpdateAndWait(this, Kubernetes!, ReadReplicaSet, UpdateReplicaSet,
             GetReplicaSetGeneration, GetObservedGeneration, IsReplicaSetAvailable);
 
     /// <summary>

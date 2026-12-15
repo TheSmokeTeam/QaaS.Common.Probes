@@ -142,6 +142,9 @@ public static class ReplicaSetUpdateExtensions
         }
     }
 
+    internal static string? MutationId(this V1ObjectMeta? metadata) =>
+        metadata?.Annotations?.TryGetValue(LastMutationAnnotation, out var id) == true ? id : null;
+
     public static V1PodTemplateSpec TouchReplicaSetTemplate(this V1PodTemplateSpec template)
     {
         template.Metadata ??= new V1ObjectMeta();

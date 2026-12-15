@@ -20,6 +20,7 @@ public record Resources
     public ResourceUnit? Limits { get; set; } = null;
 }
 
+/// <summary>Selects the workload container, resource requests and limits, and rollout checks.</summary>
 public record OsUpdateResourcesProbeConfig : OsUpdatePodsContainerProbeConfig
 {
     [Description("Desired target workload container requests and limits. Only cpu and memory are rebuilt by the implementation.")]

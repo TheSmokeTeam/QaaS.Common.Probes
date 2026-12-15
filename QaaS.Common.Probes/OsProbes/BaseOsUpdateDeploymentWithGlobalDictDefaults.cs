@@ -26,6 +26,11 @@ public abstract class BaseOsUpdateDeploymentWithGlobalDict<TOsUpdatePodsProbeCon
             Configuration.Openshift!.Namespace);
     }
 
-    private protected V1Deployment ReplaceWorkload(V1Deployment workload) =>
-        Kubernetes.ReplaceNamespacedDeployment(workload, Configuration.ReplicaSetName, Configuration.Openshift!.Namespace);
+    private protected V1Deployment ReplaceWorkload(V1Deployment workload)
+    {
+        if (RestartPods && workload.Spec.Paused == true)
+            throw new InvalidOperationException("Resume the Deployment before restarting its pods.");
+        if (RestartPods) PrepareRollout(workload.Spec.Template);
+        return Kubernetes.ReplaceNamespacedDeployment(workload, Configuration.ReplicaSetName, Configuration.Openshift!.Namespace);
+    }
 }
