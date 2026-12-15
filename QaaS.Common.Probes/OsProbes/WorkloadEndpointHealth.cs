@@ -1,12 +1,12 @@
 using k8s;
 using k8s.Models;
 using Microsoft.Extensions.Logging;
-using QaaS.Common.Probes.Extensions;
 using QaaS.Common.Probes.ConfigurationObjects.Os;
+using QaaS.Common.Probes.Extensions;
 
 namespace QaaS.Common.Probes.OsProbes;
 
-/// <summary>Waits for controller-owned replicas and their declared readiness and liveness endpoints in one round.</summary>
+/// <summary>Waits for controller-owned replicas and, when enabled, their readiness and liveness endpoints in one round.</summary>
 internal sealed class WorkloadEndpointHealth(Kubernetes api, string ns, ILogger logger)
 {
     private sealed record Target(
@@ -18,37 +18,37 @@ internal sealed class WorkloadEndpointHealth(Kubernetes api, string ns, ILogger 
         string? Marker = null
     );
 
-    /// <summary>Verify the updated workload UID, generation, desired replica count and the checks on all owned pods.</summary>
-    internal void AfterScale(string kind, V1ObjectMeta updated, OsScalePodsProbeConfig config) =>
-        AfterUpdate(kind, updated, config, config.DesiredNumberOfPods, verifyEndpoints: true);
-
-    /// <summary>A forced rollout requires the mutation annotation on every owned pod, even for a no-op edit.</summary>
-    internal void AfterUpdate(string kind, V1ObjectMeta updated, OsUpdatePodsProbeConfig config,
-        int desired, bool verifyEndpoints, string? marker = null)
+    /// <summary>Verify the returned workload, preserving the requested scale count even if the API reports a different one.
+    /// Forced restarts also require the new template marker on every pod. Endpoint checks are independently opt-in.</summary>
+    internal void AfterUpdate(object workload, OsUpdatePodsProbeConfig config, bool restartPods)
     {
+        var (kind, metadata, specReplicas, template) = workload switch
+        {
+            V1Deployment d => ("Deployment", d.Metadata, d.Spec.Replicas, d.Spec.Template),
+            V1StatefulSet s => ("StatefulSet", s.Metadata, s.Spec.Replicas, s.Spec.Template),
+            _ => throw new InvalidOperationException($"Unsupported workload type {workload.GetType().Name}."),
+        };
+        var desired = config is OsScalePodsProbeConfig scale ? scale.DesiredNumberOfPods : specReplicas ?? 1;
+        var marker = restartPods
+            ? template?.Metadata.MutationId()
+                ?? throw new InvalidOperationException($"Missing rollout marker on {kind} {metadata.Name}.")
+            : null;
+        var target = new Target(kind, metadata.Name, metadata.Uid, desired, metadata.Generation, marker);
         using var http = PodEndpointChecks.CreateClient(discovered: true);
-        var target = new Target(
-            kind,
-            updated.Name,
-            updated.Uid,
-            desired,
-            updated.Generation,
-            marker
-        );
         var restartedNames = new HashSet<string>();
         PodHealthPolling
             .UntilAsync(
-                $"{kind} {ns}/{updated.Name}",
+                $"{kind} {ns}/{metadata.Name}",
                 config.TimeoutWaitForDesiredStateSeconds,
                 config.IntervalBetweenDesiredStateChecksMs,
-                token => CheckAsync(target, http, restartedNames, token, verifyEndpoints)
+                token => CheckAsync(target, http, restartedNames, token, config.WaitForPodEndpointHealth)
             )
             .GetAwaiter()
             .GetResult();
     }
 
     /// <summary>Resolve owners before deletion, then require replacement UIDs and healthy replicas within the same deadline.</summary>
-    internal void Restart(IPodRestartOptions config, Func<CancellationToken, Task>? mutate = null)
+    internal void Restart(OsRestartPodsConfig config, Func<CancellationToken, Task>? mutate = null)
     {
         using var http = PodEndpointChecks.CreateClient(discovered: true);
         var targets = new Dictionary<string, Target>();

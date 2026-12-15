@@ -6,7 +6,7 @@ using QaaS.Common.Probes.Infrastructure.ProbeGlobalDict;
 namespace QaaS.Common.Probes.OsProbes;
 
 /// <summary>
-/// Scales the named StatefulSet to DesiredNumberOfPods. By default the probe waits for the workload rollout.
+/// Scales the named StatefulSet to DesiredNumberOfPods. WaitForPodEndpointHealth defaults to false, so the probe waits for the workload rollout.
 /// With WaitForPodEndpointHealth enabled, every desired replica, including surviving pods, must be Ready and
 /// pass its declared readiness and liveness checks in one round. HTTP(S) requires status 200 and TCP requires
 /// a connection to the pod IP. Scaling to zero waits for all owned pods to disappear.
@@ -16,11 +16,6 @@ namespace QaaS.Common.Probes.OsProbes;
 /// <qaas-docs group="Cluster orchestration" subgroup="Scaling" />
 public class OsScaleStatefulSetPods : BaseOsUpdateStatefulSetWithGlobalDict<OsScalePodsProbeConfig>
 {
-    private protected override Action<V1StatefulSet>? EndpointHealthWait => !RestartPods && Configuration.WaitForPodEndpointHealth
-        ? workload => new WorkloadEndpointHealth(Kubernetes!, Configuration.Openshift!.Namespace!, Context.Logger)
-            .AfterScale(WorkloadKind, workload.Metadata, Configuration)
-        : base.EndpointHealthWait;
-
     protected override IEnumerable<ProbeGlobalDictReadRequest> GetAdditionalGlobalDictionaryReadRequests(
         IConfiguration localConfiguration)
         => ReadRecovery(localConfiguration, "Scale", WorkloadKind);

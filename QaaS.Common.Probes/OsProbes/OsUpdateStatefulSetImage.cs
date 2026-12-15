@@ -7,7 +7,12 @@ using QaaS.Common.Probes.Infrastructure.ProbeGlobalDict;
 namespace QaaS.Common.Probes.OsProbes;
 
 /// <summary>
-/// Updates the image of one container in a Kubernetes or OpenShift stateful set.
+/// Sets DesiredImage on ContainerName in the named StatefulSet.
+/// Set ReplicaSetName to the StatefulSet name. By default the probe waits for the workload rollout.
+/// Set WaitForPodEndpointHealth to true to also require every desired replica to be Ready and pass its
+/// declared HTTP(S) (status 200) or TCP readiness and liveness checks in one round. The default is false.
+/// Runner needs workload get/update access. Endpoint checks also require pod list access, network access to
+/// pod IPs. TimeoutWaitForDesiredStateSeconds covers both stages. Recovery is saved after success.
 /// </summary>
 /// <qaas-docs group="Cluster orchestration" subgroup="Image rollout" />
 public class OsUpdateStatefulSetImage

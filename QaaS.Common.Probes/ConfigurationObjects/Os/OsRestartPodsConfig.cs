@@ -3,16 +3,8 @@ using System.ComponentModel.DataAnnotations;
 
 namespace QaaS.Common.Probes.ConfigurationObjects.Os;
 
-internal interface IPodRestartOptions
-{
-    bool WaitForPodEndpointHealth { get; }
-    string[]? ApplicationLabels { get; }
-    int IntervalBetweenDesiredStateChecksMs { get; }
-    int TimeoutWaitForDesiredStateSeconds { get; }
-}
-
 /// <summary>Selects pods to delete and controls how the probe waits for their replacements.</summary>
-public record OsRestartPodsConfig : OsProbeConfig, IPodRestartOptions
+public record OsRestartPodsConfig : OsProbeConfig
 {
     /// <summary>Enables endpoint verification after the mutation. Disabled by default.</summary>
     [DefaultValue(false), Description(EndpointHealthWaitDescription)]
@@ -26,7 +18,7 @@ public record OsRestartPodsConfig : OsProbeConfig, IPodRestartOptions
      DefaultValue(1000)]
     public int IntervalBetweenDesiredStateChecksMs { get; set; } = 1000;
 
-    [Range(0, int.MaxValue), Description("Restart deadline in seconds. By default expiry logs an error and continues. With WaitForPodEndpointHealth enabled, expiry fails the action."),
+    [Range(0, int.MaxValue), Description("Restart deadline in seconds. Expiry fails the action except for OsRestartPods with WaitForPodEndpointHealth disabled, which logs an error and continues."),
      DefaultValue(300)]
     public int TimeoutWaitForDesiredStateSeconds { get; set; } = 300;
 }

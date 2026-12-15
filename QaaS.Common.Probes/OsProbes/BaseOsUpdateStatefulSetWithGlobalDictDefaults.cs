@@ -26,10 +26,6 @@ public abstract class BaseOsUpdateStatefulSetWithGlobalDict<TOsUpdatePodsProbeCo
             Configuration.Openshift!.Namespace);
     }
 
-    private protected override Action<V1StatefulSet>? EndpointHealthWait => RestartPods
-        ? workload => WaitForRollout(WorkloadKind, workload.Metadata, workload.Spec.Template, workload.Spec.Replicas)
-        : null;
-
     private protected V1StatefulSet ReplaceWorkload(V1StatefulSet workload)
     {
         if (RestartPods && workload.Spec.UpdateStrategy?.RollingUpdate?.Partition > (workload.Spec.Ordinals?.Start ?? 0))

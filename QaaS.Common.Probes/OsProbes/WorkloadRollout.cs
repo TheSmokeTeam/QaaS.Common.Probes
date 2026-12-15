@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using k8s;
 using k8s.Models;
 using Microsoft.Extensions.Logging;
 using QaaS.Common.Probes.ConfigurationObjects.Os;
@@ -8,18 +9,20 @@ namespace QaaS.Common.Probes.OsProbes;
 
 internal static class WorkloadRollout
 {
-    /// <summary>Capture the previous state, replace the workload, then wait for the returned generation.</summary>
-    internal static object? UpdateAndWait<TConfig, T>(BaseProbe<TConfig> probe, Func<T> read,
+    /// <summary>Capture recovery once, apply the change once and wait for the returned generation.
+    /// Replacement and endpoint checks share one polling deadline before recovery is published.</summary>
+    internal static object? UpdateAndWait<TConfig, T>(BaseProbe<TConfig> probe, Kubernetes api, Func<T> read,
         Func<T, T> update, Func<T, long?> generation, Func<T, long?> observedGeneration, Func<T, bool> available,
-        Func<T, object?>? captureRecovery = null, Action<T>? waitForEndpointHealth = null) where TConfig : OsUpdatePodsProbeConfig, new()
+        Func<T, object?>? captureRecovery = null, bool restartPods = false) where TConfig : OsUpdatePodsProbeConfig, new()
     {
         probe.Context.Logger.LogInformation("Running probe to update {ReplicaSetName} ReplicaSet", probe.Configuration.ReplicaSetName);
         var original = read();
         var recovery = captureRecovery?.Invoke(original);
         var updated = update(original);
-        if (waitForEndpointHealth != null)
+        if (restartPods || probe.Configuration.WaitForPodEndpointHealth)
         {
-            waitForEndpointHealth(updated);
+            new WorkloadEndpointHealth(api, probe.Configuration.Openshift!.Namespace!, probe.Context.Logger)
+                .AfterUpdate(updated!, probe.Configuration, restartPods);
             return recovery;
         }
         var desiredGeneration = generation(updated);

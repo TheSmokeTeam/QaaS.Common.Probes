@@ -9,7 +9,9 @@ public record OsProbeConfig : IUseGlobalDictProbeConfiguration
     internal const string EndpointHealthWaitDescription =
         "Set true to wait for all desired, controller-owned replicas to be Ready and pass their declared HTTP(S) or TCP readiness and liveness probes in the same round. " +
         "HTTP requires exactly 200. Discovered HTTPS uses the kubelet certificate policy. TCP requires a successful connection to the pod IP. " +
-        "The rollout timeout and polling interval apply. The default is false.";
+        "Each pod needs at least one supported check. Exec, gRPC and explicit network hosts are unsupported. " +
+        "Runner needs access to pod IPs. TimeoutWaitForDesiredStateSeconds and IntervalBetweenDesiredStateChecksMs " +
+        "cover the rollout and checks together. The default is false.";
 
     [Description("When true, missing OpenShift probe configuration keys can be resolved from the shared global dictionary before local values are applied."),
      DefaultValue(false)]

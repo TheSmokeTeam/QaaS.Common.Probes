@@ -72,6 +72,7 @@ public class KubernetesIntegrationTests
             var env = new OsChangeEnvVarsConfig
             {
                 Openshift = settings, ReplicaSetName = name, EnvVarsToUpdate = new() { ["FLAG"] = "enabled" },
+                WaitForPodEndpointHealth = true,
             };
             CheckReplacement(selector, isDeployment
                 ? new OsChangeDeploymentEnvVarsAndRestart { Configuration = env }
@@ -79,6 +80,7 @@ public class KubernetesIntegrationTests
             var image = new OsUpdateImageProbeConfig
             {
                 Openshift = settings, ReplicaSetName = name, ContainerName = "nginx", DesiredImage = "nginx:alpine",
+                WaitForPodEndpointHealth = true,
             };
             CheckReplacement(selector, isDeployment
                 ? new OsUpdateDeploymentImageAndRestart { Configuration = image }
@@ -87,6 +89,7 @@ public class KubernetesIntegrationTests
             {
                 Openshift = settings, ReplicaSetName = name, ContainerName = "nginx",
                 DesiredResources = new() { Requests = new() { Cpu = "10m" } },
+                WaitForPodEndpointHealth = true,
             };
             CheckReplacement(selector, isDeployment
                 ? new OsUpdateDeploymentResourcesAndRestart { Configuration = resources }
@@ -104,7 +107,7 @@ public class KubernetesIntegrationTests
         CheckReplacement("app=ledger", new OsPatchObjectAndRestart { Configuration = new()
         {
             Openshift = settings, ApplicationLabels = labels, Resource = "configmaps", Name = "settings",
-            MergePatch = """{"data":{"mode":"new"}}""",
+            MergePatch = """{"data":{"mode":"new"}}""", WaitForPodEndpointHealth = true,
         } });
         exec.Configuration.ApplicationLabels = labels;
         exec.Configuration.Commands = ["sh", "-ec", """test "$FLAG" = enabled && test "$MODE" = new && printf '%s' "$SETTINGS" | grep -qx 'feature: new' """];

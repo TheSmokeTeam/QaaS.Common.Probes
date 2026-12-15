@@ -26,10 +26,6 @@ public abstract class BaseOsUpdateDeploymentWithGlobalDict<TOsUpdatePodsProbeCon
             Configuration.Openshift!.Namespace);
     }
 
-    private protected override Action<V1Deployment>? EndpointHealthWait => RestartPods
-        ? workload => WaitForRollout(WorkloadKind, workload.Metadata, workload.Spec.Template, workload.Spec.Replicas)
-        : null;
-
     private protected V1Deployment ReplaceWorkload(V1Deployment workload)
     {
         if (RestartPods && workload.Spec.Paused == true)

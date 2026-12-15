@@ -36,12 +36,12 @@ public abstract class BaseOsEditYamlConfigMap<TConfig> : BaseOsProbeWithGlobalDi
     protected override void RunOsProbe()
     {
         Dictionary<string, object?>? originalValues = null;
-        if (Configuration is IPodRestartOptions restart)
+        if (Configuration is OsEditYamlConfigMapAndRestartConfig restart)
         {
             if (Configuration.ValuesToEdit.Count == 0)
                 throw new ArgumentException("ValuesToEdit must contain at least one YAML path.");
             new WorkloadEndpointHealth(Kubernetes!, Configuration.Openshift!.Namespace!, Context.Logger)
-                .Restart(restart, async token => originalValues = await EditAsync(token).ConfigureAwait(false));
+                .Restart(restart.RestartOptions(), async token => originalValues = await EditAsync(token).ConfigureAwait(false));
         }
         else
             originalValues = EditAsync(default).GetAwaiter().GetResult();
@@ -91,7 +91,7 @@ public abstract class BaseOsEditYamlConfigMap<TConfig> : BaseOsProbeWithGlobalDi
             }
             else
             {
-                if (Configuration is IPodRestartOptions)
+                if (Configuration is OsEditYamlConfigMapAndRestartConfig)
                     throw new ArgumentException($"Yaml path not found: {valueToEdit.Key}");
                 Context.Logger.LogWarning("Yaml path not found: {yamlPath}", valueToEdit.Key);
             }

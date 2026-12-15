@@ -9,7 +9,11 @@ namespace QaaS.Common.Probes.OsProbes;
 /// selected by ApplicationLabels with UID preconditions. Select all consumers that should reload the object.
 /// Runner needs patch access to the object, pod list/delete and workload and ReplicaSet read access.
 /// A failed patch prevents deletion. A later failure leaves the patch applied. No automatic rollback is recorded.
-/// Timeout fails the action. Replacement pods must be Ready. Enable WaitForPodEndpointHealth for HTTP 200 or TCP checks.
+/// Replacement pods must be Ready.
+/// WaitForPodEndpointHealth defaults to false. Set it to true to require every desired replica to pass
+/// its declared readiness and liveness checks in one polling round. HTTP(S) requires status 200 and TCP
+/// requires a connection to the pod IP. Each pod needs a supported check and Runner must reach its endpoints.
+/// TimeoutWaitForDesiredStateSeconds bounds the wait, including endpoint checks. Expiry fails the action.
 /// </summary>
 /// <qaas-docs group="Cluster orchestration" subgroup="Pod restarts" />
 public sealed class OsPatchObjectAndRestart : BaseOsProbeWithGlobalDict<OsPatchObjectAndRestartConfig>

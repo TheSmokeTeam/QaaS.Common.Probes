@@ -1,12 +1,16 @@
+using System.ComponentModel;
 using System.Net;
-using System.Text.Json.Nodes;
-using Microsoft.Extensions.Configuration;
-using QaaS.Framework.SDK.Hooks.Probe;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Xml.Linq;
+using k8s.Models;
+using Microsoft.Extensions.Configuration;
 using NUnit.Framework;
 using QaaS.Common.Probes.ConfigurationObjects.Os;
 using QaaS.Common.Probes.OsProbes;
+using QaaS.Framework.SDK.Hooks.Probe;
 
 namespace QaaS.Common.Probes.Tests;
 
@@ -125,17 +129,49 @@ public class WorkloadEndpointHealthTests
     private static string List(string kind, params object[] items) =>
         JsonSerializer.Serialize(new { kind, items });
 
-    [TestCase(typeof(OsChangeDeploymentEnvVarsAndRestart))]
-    [TestCase(typeof(OsChangeStatefulSetEnvVarsAndRestart))]
-    [TestCase(typeof(OsUpdateDeploymentImageAndRestart))]
-    [TestCase(typeof(OsUpdateStatefulSetImageAndRestart))]
-    [TestCase(typeof(OsUpdateDeploymentResourcesAndRestart))]
-    [TestCase(typeof(OsUpdateStatefulSetResourcesAndRestart))]
-    [TestCase(typeof(OsScaleDeploymentPodsAndRestart))]
-    [TestCase(typeof(OsScaleStatefulSetPodsAndRestart))]
-    public void MutationRollsOnceAndWaitsForPodsFromThisUpdate(Type probeType)
+    // Only the existing standalone actions without a workload rollout are exempt. New OpenShift
+    // probes must expose the documented opt-in even if they introduce a new configuration type.
+    private static IEnumerable<Type> OpenShiftProbes => typeof(OsRestartPods).Assembly.GetExportedTypes()
+        .Where(t => t.Namespace == typeof(OsRestartPods).Namespace && !t.IsAbstract && typeof(IProbe).IsAssignableFrom(t))
+        .Except([typeof(OsEditYamlConfigMap), typeof(OsExecuteCommandsInContainers), typeof(OsPodEndpointHealth)]);
+
+    [TestCaseSource(nameof(OpenShiftProbes))]
+    public void EndpointWaitIsDocumentedAndDisabledByDefault(Type probeType)
+    {
+        var config = probeType.GetProperty("Configuration")!.PropertyType;
+        const string flag = nameof(OsUpdatePodsProbeConfig.WaitForPodEndpointHealth);
+        var option = config.GetProperty(flag);
+        Assert.That(option, Is.Not.Null, probeType.Name);
+        Assert.That(option!.GetValue(Activator.CreateInstance(config)), Is.False);
+        Assert.That(option.GetCustomAttribute<DefaultValueAttribute>()?.Value, Is.False);
+        Assert.That(option.GetCustomAttribute<System.ComponentModel.DescriptionAttribute>()?.Description,
+            Does.Contain("200").And.Contain("TCP").And.Contain("false"));
+
+        var xml = XDocument.Load(Path.ChangeExtension(probeType.Assembly.Location, ".xml"));
+        var docs = xml.Descendants("member").Single(m => (string?)m.Attribute("name") == $"T:{probeType.FullName}");
+        Assert.That(docs.Element("summary")?.Value, Does.Contain(flag));
+        Assert.That(docs.Element("qaas-docs")?.Attribute("group")?.Value, Is.Not.Null.And.Not.Empty);
+    }
+
+    private static IEnumerable<TestCaseData> WorkloadMutations()
+    {
+        foreach (var type in OpenShiftProbes.Where(t =>
+            typeof(OsUpdatePodsProbeConfig).IsAssignableFrom(t.GetProperty("Configuration")!.PropertyType)))
+        {
+            if (type.Name.EndsWith("AndRestart"))
+                yield return new TestCaseData(type, false);
+            yield return new TestCaseData(type, true);
+        }
+    }
+
+    [TestCaseSource(nameof(WorkloadMutations))]
+    public void MutationRollsOnceAndWaitsForPodsFromThisUpdate(Type probeType, bool verifyEndpoints)
     {
         using var api = new TestHttpServer();
+        using var app = new TestHttpServer();
+        using var tcp = new TcpListener(IPAddress.Loopback, 0);
+        tcp.Start();
+        var restart = probeType.Name.EndsWith("AndRestart");
         var deployment = probeType.Name.Contains("Deployment");
         var kind = deployment ? "Deployment" : "StatefulSet";
         var path = deployment ? Deploy : Sts;
@@ -147,6 +183,7 @@ public class WorkloadEndpointHealthTests
             ["Openshift"] = Login(api), ["ReplicaSetName"] = "orders",
             ["IntervalBetweenDesiredStateChecksMs"] = 1, ["TimeoutWaitForDesiredStateSeconds"] = 5,
         };
+        if (verifyEndpoints) settings["WaitForPodEndpointHealth"] = true;
         if (probeType.Name.Contains("Scale"))
             settings["DesiredNumberOfPods"] = 1;
         else
@@ -171,13 +208,21 @@ public class WorkloadEndpointHealthTests
             workload = JsonNode.Parse(await reader.ReadToEndAsync())!;
             var template = workload["spec"]!["template"]!;
             Assert.That(template["metadata"]!["annotations"]!["existing"]!.ToString(), Is.EqualTo("keep"));
-            Assert.That(template["metadata"]!["annotations"]![marker], Is.Not.Null);
+            if (restart) Assert.That(template["metadata"]!["annotations"]![marker], Is.Not.Null);
             if (settings.ContainsKey("EnvVarsToUpdate")) Assert.That(template.ToString(), Does.Contain("enabled"));
             if (settings.ContainsKey("DesiredResources")) Assert.That(template.ToString(), Does.Contain("50m"));
             await TestHttpServer.WriteResponseAsync(ctx.Response, workload.ToJsonString(), HttpStatusCode.OK);
         });
         var rounds = 0;
-        foreach (var current in new[] { false, true })
+        // A Ready pod returning 204 must be retried. A stale marker must never reach the endpoint.
+        var requests = 0;
+        foreach (var status in new[] { HttpStatusCode.NoContent, HttpStatusCode.OK })
+            app.EnqueueJsonResponse("GET", "/ready", "", status, _ => requests++);
+        var snapshots = new List<bool>();
+        if (restart) snapshots.Add(false);
+        if (verifyEndpoints) snapshots.Add(true);
+        snapshots.Add(true);
+        foreach (var current in snapshots)
         {
             api.Enqueue(ctx => TestHttpServer.WriteResponseAsync(ctx.Response, workload.ToJsonString(), HttpStatusCode.OK));
             if (deployment)
@@ -189,14 +234,17 @@ public class WorkloadEndpointHealthTests
             {
                 rounds++;
                 var pod = JsonNode.Parse(JsonSerializer.Serialize(Pod("orders-0", "uid",
-                    deployment ? Owner("ReplicaSet", "rs") : Owner("StatefulSet", "workload"), 1, 1)))!;
+                    deployment ? Owner("ReplicaSet", "rs") : Owner("StatefulSet", "workload"),
+                    new Uri(app.BaseAddress).Port, ((IPEndPoint)tcp.LocalEndpoint).Port)))!;
                 if (current)
                     pod["metadata"]!["annotations"] = workload["spec"]!["template"]!["metadata"]!["annotations"]!.DeepClone();
                 return TestHttpServer.WriteResponseAsync(ctx.Response, List("PodList", pod), HttpStatusCode.OK);
             });
         }
         probe.Run([], []);
-        Assert.That(rounds, Is.EqualTo(2));
+        Assert.That(rounds, Is.EqualTo(snapshots.Count));
+        Assert.That(requests, Is.EqualTo(verifyEndpoints ? 2 : 0));
+        Assert.That(tcp.Pending(), Is.EqualTo(verifyEndpoints));
     }
 
     [TestCase("OnDelete")]
@@ -289,14 +337,21 @@ public class WorkloadEndpointHealthTests
     }
 
     [TestCase("yaml")]
+    [TestCase("yaml", true)]
     [TestCase("core")]
+    [TestCase("core", true)]
     [TestCase("grouped")]
     [TestCase("write failed")]
     [TestCase("missing path")]
     [TestCase("no pods")]
-    public void ObjectChangePreflightsOwnersThenRestartsOnlyAfterSuccessfulWrite(string scenario)
+    public void ObjectChangePreflightsOwnersThenRestartsOnlyAfterSuccessfulWrite(string scenario, bool verifyEndpoints = false)
     {
         using var api = new TestHttpServer();
+        using var app = new TestHttpServer();
+        using var tcp = new TcpListener(IPAddress.Loopback, 0);
+        tcp.Start();
+        var requests = 0;
+        app.EnqueueJsonResponse("GET", "/ready", "", assertRequest: _ => requests++);
         var settings = Login(api);
         var labels = new[] { "app=orders" };
         var yaml = scenario is "yaml" or "missing path";
@@ -321,13 +376,15 @@ public class WorkloadEndpointHealthTests
                 deleted = true;
             });
             api.EnqueueJsonResponse("GET", Sts, Workload("StatefulSet", 1));
-            api.EnqueueJsonResponse("GET", Pods, List("PodList", Pod("orders-0", "new", owner, 1, 1)));
+            api.EnqueueJsonResponse("GET", Pods, List("PodList", Pod("orders-0", "new", owner,
+                new Uri(app.BaseAddress).Port, ((IPEndPoint)tcp.LocalEndpoint).Port)));
         }
         IProbe probe = yaml
             ? new OsEditYamlConfigMapAndRestart
             {
                 Context = Globals.Context, Configuration = new()
                 {
+                    WaitForPodEndpointHealth = verifyEndpoints,
                     Openshift = settings, ApplicationLabels = labels, ConfigMapName = "settings",
                     ValuesToEdit = new() { [scenario == "missing path" ? "missing" : "feature"] = "new" },
                 },
@@ -336,6 +393,7 @@ public class WorkloadEndpointHealthTests
             {
                 Context = Globals.Context, Configuration = new()
                 {
+                    WaitForPodEndpointHealth = verifyEndpoints,
                     Openshift = settings, ApplicationLabels = labels, Name = "settings",
                     Group = grouped ? "apps" : null, Resource = grouped ? "deployments" : "configmaps",
                     MergePatch = """{"metadata":{"annotations":{"test":"new"}}}""",
@@ -353,6 +411,8 @@ public class WorkloadEndpointHealthTests
         }
         probe.Run([], []);
         Assert.That(deleted, Is.True);
+        Assert.That(requests, Is.EqualTo(verifyEndpoints ? 1 : 0));
+        Assert.That(tcp.Pending(), Is.EqualTo(verifyEndpoints));
     }
 
     [Test]
@@ -746,10 +806,10 @@ public class WorkloadEndpointHealthTests
         var wait = new WorkloadEndpointHealth(client, "testing", Globals.Logger);
         Assert.That(
             () =>
-                wait.AfterScale(
-                    "StatefulSet",
-                    new() { Name = "orders", Uid = "workload" },
-                    new() { DesiredNumberOfPods = 1 }
+                wait.AfterUpdate(
+                    new V1StatefulSet { Metadata = new() { Name = "orders", Uid = "workload" }, Spec = new() },
+                    new OsScalePodsProbeConfig { DesiredNumberOfPods = 1, WaitForPodEndpointHealth = true },
+                    restartPods: false
                 ),
             Throws.InvalidOperationException.With.Message.Contains(message)
         );
@@ -883,20 +943,19 @@ public class WorkloadEndpointHealthTests
             );
         }
         app.EnqueueJsonResponse("GET", "/ready", "ok");
-        new WorkloadEndpointHealth(client, "testing", Globals.Logger).AfterScale(
-            kind,
-            new()
-            {
-                Name = "orders",
-                Uid = "workload",
-                Generation = 2,
-            },
-            new()
+        var metadata = new V1ObjectMeta { Name = "orders", Uid = "workload", Generation = 2 };
+        new WorkloadEndpointHealth(client, "testing", Globals.Logger).AfterUpdate(
+            kind == "Deployment"
+                ? new V1Deployment { Metadata = metadata, Spec = new() }
+                : new V1StatefulSet { Metadata = metadata, Spec = new() },
+            new OsScalePodsProbeConfig
             {
                 DesiredNumberOfPods = 1,
+                WaitForPodEndpointHealth = true,
                 TimeoutWaitForDesiredStateSeconds = 5,
                 IntervalBetweenDesiredStateChecksMs = 1,
-            }
+            },
+            restartPods: false
         );
         Assert.That(tcp.Pending(), Is.True);
     }
