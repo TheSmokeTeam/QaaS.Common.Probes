@@ -3,8 +3,16 @@ using System.ComponentModel.DataAnnotations;
 
 namespace QaaS.Common.Probes.ConfigurationObjects.Os;
 
+internal interface IPodRestartOptions
+{
+    bool WaitForPodEndpointHealth { get; }
+    string[]? ApplicationLabels { get; }
+    int IntervalBetweenDesiredStateChecksMs { get; }
+    int TimeoutWaitForDesiredStateSeconds { get; }
+}
+
 /// <summary>Selects pods to delete and controls how the probe waits for their replacements.</summary>
-public record OsRestartPodsConfig : OsProbeConfig
+public record OsRestartPodsConfig : OsProbeConfig, IPodRestartOptions
 {
     /// <summary>Enables endpoint verification after the mutation. Disabled by default.</summary>
     [DefaultValue(false), Description(EndpointHealthWaitDescription)]

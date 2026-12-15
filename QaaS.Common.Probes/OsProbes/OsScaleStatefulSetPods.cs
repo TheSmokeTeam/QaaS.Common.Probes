@@ -16,10 +16,10 @@ namespace QaaS.Common.Probes.OsProbes;
 /// <qaas-docs group="Cluster orchestration" subgroup="Scaling" />
 public class OsScaleStatefulSetPods : BaseOsUpdateStatefulSetWithGlobalDict<OsScalePodsProbeConfig>
 {
-    private protected override Action<V1StatefulSet>? EndpointHealthWait => Configuration.WaitForPodEndpointHealth
+    private protected override Action<V1StatefulSet>? EndpointHealthWait => !RestartPods && Configuration.WaitForPodEndpointHealth
         ? workload => new WorkloadEndpointHealth(Kubernetes!, Configuration.Openshift!.Namespace!, Context.Logger)
             .AfterScale(WorkloadKind, workload.Metadata, Configuration)
-        : null;
+        : base.EndpointHealthWait;
 
     protected override IEnumerable<ProbeGlobalDictReadRequest> GetAdditionalGlobalDictionaryReadRequests(
         IConfiguration localConfiguration)

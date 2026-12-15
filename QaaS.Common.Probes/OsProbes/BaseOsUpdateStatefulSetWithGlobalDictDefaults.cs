@@ -26,6 +26,15 @@ public abstract class BaseOsUpdateStatefulSetWithGlobalDict<TOsUpdatePodsProbeCo
             Configuration.Openshift!.Namespace);
     }
 
-    private protected V1StatefulSet ReplaceWorkload(V1StatefulSet workload) =>
-        Kubernetes.ReplaceNamespacedStatefulSet(workload, Configuration.ReplicaSetName, Configuration.Openshift!.Namespace);
+    private protected override Action<V1StatefulSet>? EndpointHealthWait => RestartPods
+        ? workload => WaitForRollout(WorkloadKind, workload.Metadata, workload.Spec.Template, workload.Spec.Replicas)
+        : null;
+
+    private protected V1StatefulSet ReplaceWorkload(V1StatefulSet workload)
+    {
+        if (RestartPods && workload.Spec.UpdateStrategy?.RollingUpdate?.Partition > (workload.Spec.Ordinals?.Start ?? 0))
+            throw new InvalidOperationException("A full restart cannot leave StatefulSet replicas behind a partition.");
+        if (RestartPods) PrepareRollout(workload.Spec.Template);
+        return Kubernetes.ReplaceNamespacedStatefulSet(workload, Configuration.ReplicaSetName, Configuration.Openshift!.Namespace);
+    }
 }

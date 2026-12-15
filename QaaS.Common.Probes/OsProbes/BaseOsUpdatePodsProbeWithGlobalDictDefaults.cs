@@ -1,4 +1,6 @@
+using k8s.Models;
 using Microsoft.Extensions.Configuration;
+using QaaS.Common.Probes.Extensions;
 using QaaS.Common.Probes.ConfigurationObjects.Os;
 using QaaS.Common.Probes.Infrastructure.ProbeGlobalDict;
 
@@ -30,7 +32,26 @@ public abstract class BaseOsUpdatePodsProbeWithGlobalDict<TOsUpdatePodsProbeConf
         }
     }
 
+    /// <summary>New restart variants force a fresh pod template even when the requested values already match.</summary>
+    private protected virtual bool RestartPods => false;
+
     private protected virtual Action<TReplicaSet>? EndpointHealthWait => null;
+
+    private protected void PrepareRollout(V1PodTemplateSpec template)
+    {
+        // Environment edits already stamp the template as part of their existing update.
+        if (Configuration is not OsChangeEnvVarsConfig)
+            template.TouchReplicaSetTemplate();
+    }
+
+    private protected void WaitForRollout(string kind, V1ObjectMeta metadata, V1PodTemplateSpec template, int? replicas)
+    {
+        var marker = template.Metadata.MutationId()
+            ?? throw new InvalidOperationException($"Missing rollout marker on {kind} {metadata.Name}.");
+        var verifyEndpoints = Configuration is OsScalePodsProbeConfig { WaitForPodEndpointHealth: true };
+        new WorkloadEndpointHealth(Kubernetes!, Configuration.Openshift!.Namespace!, Context.Logger)
+            .AfterUpdate(kind, metadata, Configuration, replicas ?? 1, verifyEndpoints, marker);
+    }
 
     protected abstract bool IsReplicaSetAvailable(TReplicaSet replicaSet);
 

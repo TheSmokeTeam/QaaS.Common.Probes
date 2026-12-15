@@ -1,6 +1,7 @@
 using k8s;
 using k8s.Models;
 using Microsoft.Extensions.Logging;
+using QaaS.Common.Probes.Extensions;
 using QaaS.Common.Probes.ConfigurationObjects.Os;
 
 namespace QaaS.Common.Probes.OsProbes;
@@ -13,33 +14,41 @@ internal sealed class WorkloadEndpointHealth(Kubernetes api, string ns, ILogger 
         string Name,
         string Uid,
         int? Desired = null,
-        long? Generation = null
+        long? Generation = null,
+        string? Marker = null
     );
 
     /// <summary>Verify the updated workload UID, generation, desired replica count and the checks on all owned pods.</summary>
-    internal void AfterScale(string kind, V1ObjectMeta updated, OsScalePodsProbeConfig config)
+    internal void AfterScale(string kind, V1ObjectMeta updated, OsScalePodsProbeConfig config) =>
+        AfterUpdate(kind, updated, config, config.DesiredNumberOfPods, verifyEndpoints: true);
+
+    /// <summary>A forced rollout requires the mutation annotation on every owned pod, even for a no-op edit.</summary>
+    internal void AfterUpdate(string kind, V1ObjectMeta updated, OsUpdatePodsProbeConfig config,
+        int desired, bool verifyEndpoints, string? marker = null)
     {
         using var http = PodEndpointChecks.CreateClient(discovered: true);
         var target = new Target(
             kind,
             updated.Name,
             updated.Uid,
-            config.DesiredNumberOfPods,
-            updated.Generation
+            desired,
+            updated.Generation,
+            marker
         );
+        var restartedNames = new HashSet<string>();
         PodHealthPolling
             .UntilAsync(
                 $"{kind} {ns}/{updated.Name}",
                 config.TimeoutWaitForDesiredStateSeconds,
                 config.IntervalBetweenDesiredStateChecksMs,
-                token => CheckAsync(target, http, [], token)
+                token => CheckAsync(target, http, restartedNames, token, verifyEndpoints)
             )
             .GetAwaiter()
             .GetResult();
     }
 
     /// <summary>Resolve owners before deletion, then require replacement UIDs and healthy replicas within the same deadline.</summary>
-    internal void Restart(OsRestartPodsConfig config)
+    internal void Restart(IPodRestartOptions config, Func<CancellationToken, Task>? mutate = null)
     {
         using var http = PodEndpointChecks.CreateClient(discovered: true);
         var targets = new Dictionary<string, Target>();
@@ -54,7 +63,7 @@ internal sealed class WorkloadEndpointHealth(Kubernetes api, string ns, ILogger 
                     var results = await PodHealthPolling
                         .AllAsync(
                             targets.Values,
-                            (t, ct) => CheckAsync(t, http, deleted, ct),
+                            (t, ct) => CheckAsync(t, http, deleted, ct, config.WaitForPodEndpointHealth),
                             token
                         )
                         .ConfigureAwait(false);
@@ -135,29 +144,29 @@ internal sealed class WorkloadEndpointHealth(Kubernetes api, string ns, ILogger 
                                 $"The owner of the selected pods changed before restart: {target.Kind} {ns}/{target.Name}."
                             );
                     }
+                    // Never mutate on an empty or unsupported selection, or replay a write on a polling retry.
+                    if (mutate != null)
+                        await mutate(token).ConfigureAwait(false);
                     foreach (var pod in pods)
-                        await api
-                            .CoreV1.DeleteNamespacedPodAsync(
-                                pod.Name(),
-                                ns,
-                                body: new V1DeleteOptions
-                                {
-                                    Preconditions = new V1Preconditions { Uid = pod.Metadata.Uid },
-                                },
-                                cancellationToken: token
-                            )
-                            .ConfigureAwait(false);
+                        await DeleteAsync(pod, token).ConfigureAwait(false);
                 }
             )
             .GetAwaiter()
             .GetResult();
     }
 
+    // A StatefulSet may reuse the name before the delete request reaches the API.
+    private Task DeleteAsync(V1Pod pod, CancellationToken token) =>
+        api.CoreV1.DeleteNamespacedPodAsync(pod.Name(), ns,
+            body: new V1DeleteOptions { Preconditions = new V1Preconditions { Uid = pod.Metadata.Uid } },
+            cancellationToken: token);
+
     private async Task<string?> CheckAsync(
         Target target,
         HttpClient http,
-        HashSet<string> deleted,
-        CancellationToken token
+        HashSet<string> restarted,
+        CancellationToken token,
+        bool verifyEndpoints
     )
     {
         var name = $"{target.Kind} {ns}/{target.Name}";
@@ -166,6 +175,7 @@ internal sealed class WorkloadEndpointHealth(Kubernetes api, string ns, ILogger 
         V1LabelSelector selector;
         long? observed;
         bool available;
+        var onDelete = false;
         if (target.Kind == "Deployment")
         {
             var d = await api
@@ -192,14 +202,17 @@ internal sealed class WorkloadEndpointHealth(Kubernetes api, string ns, ILogger 
                 s.Spec.Selector,
                 s.Status?.ObservedGeneration
             );
+            onDelete = target.Marker != null && s.Spec.UpdateStrategy?.Type == "OnDelete";
             available = s.Status != null && WorkloadRollout.IsAvailable(s, logger, target.Name);
         }
         if (meta.Uid != target.Uid)
             throw new InvalidOperationException($"{name} was replaced during the action.");
+        if (target.Marker != null && meta.Generation != target.Generation)
+            throw new InvalidOperationException($"{name} changed during the restart.");
         if (desired == 0 && target.Desired != 0)
             return $"{name} has no desired replacement replicas";
         if (
-            !available
+            (!available && !onDelete)
             || (target.Desired != null && target.Desired != desired)
             || (meta.Generation is long current && !(observed >= current))
             || (target.Generation is long updated && !(observed >= updated))
@@ -231,19 +244,41 @@ internal sealed class WorkloadEndpointHealth(Kubernetes api, string ns, ILogger 
             .ToArray();
         if (pods.Length != desired)
             return $"{name} has {pods.Length} owned pods, expected {desired}";
+        // OnDelete controllers only adopt the new revision when the old pod is explicitly removed.
+        // Replace one ordinal at a time and never delete a replacement if admission strips its marker.
+        if (onDelete && pods.All(p => p.Metadata.DeletionTimestamp == null &&
+            (!restarted.Contains(p.Name()) || IsReady(p))))
+        {
+            var old = pods.FirstOrDefault(p => p.Metadata.MutationId() != target.Marker);
+            if (old != null)
+            {
+                if (!restarted.Contains(old.Name()))
+                {
+                    await DeleteAsync(old, token).ConfigureAwait(false);
+                    restarted.Add(old.Name());
+                }
+                return $"{name} waiting for replacement of {old.Name()}";
+            }
+        }
+        if (!available) return $"{name} awaiting rollout";
         foreach (var pod in pods)
             if (
-                deleted.Contains(pod.Metadata.Uid)
+                (target.Marker == null && restarted.Contains(pod.Metadata.Uid))
+                || (target.Marker != null && pod.Metadata.MutationId() != target.Marker)
                 || pod.Metadata.DeletionTimestamp != null
-                || pod.Status?.Conditions?.Any(c => c.Type == "Ready" && c.Status == "True") != true
+                || !IsReady(pod)
             )
                 return $"{name}: {pod.Name()} is an old, terminating or unready replica";
+        if (!verifyEndpoints) return null;
         var checks = await PodHealthPolling
             .AllAsync(pods, (p, ct) => PodHealthPolling.CheckPodAsync(p, http, null, ct), token)
             .ConfigureAwait(false);
         var failure = checks.FirstOrDefault(r => r != null);
         return failure == null ? null : $"{name}: {failure}";
     }
+
+    private static bool IsReady(V1Pod pod) =>
+        pod.Status?.Conditions?.Any(c => c.Type == "Ready" && c.Status == "True") == true;
 
     private static V1OwnerReference? Controller(V1ObjectMeta metadata) =>
         metadata.OwnerReferences?.FirstOrDefault(o => o.Controller == true);

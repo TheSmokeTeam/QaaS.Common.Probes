@@ -16,7 +16,11 @@ namespace QaaS.Common.Probes.OsProbes;
 /// Probe that edits yaml config maps
 /// </summary>
 /// <qaas-docs group="Cluster orchestration" subgroup="Config maps" />
-public class OsEditYamlConfigMap : BaseOsProbeWithGlobalDict<OsEditYamlConfigMapConfig>
+public class OsEditYamlConfigMap : BaseOsEditYamlConfigMap<OsEditYamlConfigMapConfig>;
+
+/// <summary>Shares YAML edits and session recovery between the original probe and its restart variant.</summary>
+public abstract class BaseOsEditYamlConfigMap<TConfig> : BaseOsProbeWithGlobalDict<TConfig>
+    where TConfig : OsEditYamlConfigMapConfig, new()
 {
     protected override IEnumerable<ProbeGlobalDictReadRequest> GetAdditionalGlobalDictionaryReadRequests(
         IConfiguration localConfiguration)
@@ -31,11 +35,28 @@ public class OsEditYamlConfigMap : BaseOsProbeWithGlobalDict<OsEditYamlConfigMap
 
     protected override void RunOsProbe()
     {
+        Dictionary<string, object?>? originalValues = null;
+        if (Configuration is IPodRestartOptions restart)
+        {
+            if (Configuration.ValuesToEdit.Count == 0)
+                throw new ArgumentException("ValuesToEdit must contain at least one YAML path.");
+            new WorkloadEndpointHealth(Kubernetes!, Configuration.Openshift!.Namespace!, Context.Logger)
+                .Restart(restart, async token => originalValues = await EditAsync(token).ConfigureAwait(false));
+        }
+        else
+            originalValues = EditAsync(default).GetAwaiter().GetResult();
+
+        if (Configuration.UseGlobalDict)
+            SaveGlobalDictionaryPayload("recovery", new { ValuesToEdit = originalValues }, GetRecoveryAliasPath());
+    }
+
+    private async Task<Dictionary<string, object?>> EditAsync(CancellationToken cancellationToken)
+    {
         V1ConfigMap configMap;
         try
         {
-            configMap = Kubernetes.ReadNamespacedConfigMap(Configuration.ConfigMapName,
-                Configuration.Openshift!.Namespace);
+            configMap = await Kubernetes!.CoreV1.ReadNamespacedConfigMapAsync(Configuration.ConfigMapName,
+                Configuration.Openshift!.Namespace, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
         catch (HttpOperationException)
         {
@@ -70,6 +91,8 @@ public class OsEditYamlConfigMap : BaseOsProbeWithGlobalDict<OsEditYamlConfigMap
             }
             else
             {
+                if (Configuration is IPodRestartOptions)
+                    throw new ArgumentException($"Yaml path not found: {valueToEdit.Key}");
                 Context.Logger.LogWarning("Yaml path not found: {yamlPath}", valueToEdit.Key);
             }
         }
@@ -79,13 +102,9 @@ public class OsEditYamlConfigMap : BaseOsProbeWithGlobalDict<OsEditYamlConfigMap
             Encoding.UTF8.GetString(new Framework.Serialization.Serializers.Yaml().Serialize(updatedObject)!);
         configMap.Data[Configuration.ConfigMapYamlFileName] = updatedYamlString;
 
-        Kubernetes.ReplaceNamespacedConfigMap(configMap, Configuration.ConfigMapName,
-            Configuration.Openshift!.Namespace);
-
-        if (Configuration.UseGlobalDict)
-        {
-            SaveGlobalDictionaryPayload("recovery", new { ValuesToEdit = originalValues }, GetRecoveryAliasPath());
-        }
+        await Kubernetes.CoreV1.ReplaceNamespacedConfigMapAsync(configMap, Configuration.ConfigMapName,
+            Configuration.Openshift!.Namespace, cancellationToken: cancellationToken).ConfigureAwait(false);
+        return originalValues;
     }
 
     private IReadOnlyList<string> GetRecoveryAliasPath()

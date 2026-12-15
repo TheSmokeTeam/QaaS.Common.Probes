@@ -15,3 +15,19 @@ public record OsEditYamlConfigMapConfig : OsProbeConfig
                  "path.to.yaml.value[0]: new value")]
     public Dictionary<string, object> ValuesToEdit { get; set; } = [];
 }
+
+/// <summary>Edits YAML, then replaces pods selected in the same namespace.</summary>
+public record OsEditYamlConfigMapAndRestartConfig : OsEditYamlConfigMapConfig, IPodRestartOptions
+{
+    [Required, MinLength(1), Description("Restart pods matching any selector, for example app=orders. Select all consumers of the ConfigMap.")]
+    public string[]? ApplicationLabels { get; set; }
+
+    [DefaultValue(false), Description(EndpointHealthWaitDescription)]
+    public bool WaitForPodEndpointHealth { get; set; }
+
+    [Range(1, int.MaxValue), DefaultValue(1000), Description("Interval in milliseconds between replacement checks.")]
+    public int IntervalBetweenDesiredStateChecksMs { get; set; } = 1000;
+
+    [Range(1, int.MaxValue), DefaultValue(300), Description("Deadline in seconds for selection, update, deletion and readiness. Expiry fails the action.")]
+    public int TimeoutWaitForDesiredStateSeconds { get; set; } = 300;
+}

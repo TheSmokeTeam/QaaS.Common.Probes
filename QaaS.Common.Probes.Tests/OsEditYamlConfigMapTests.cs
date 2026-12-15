@@ -138,7 +138,7 @@ public class OsEditYamlConfigMapTests
     [Test]
     public void ConvertToDotNetObject_ShouldHandleJsonObjectArrayScalarAndPassthroughValues()
     {
-        var method = typeof(OsEditYamlConfigMap)
+        var method = typeof(BaseOsEditYamlConfigMap<OsEditYamlConfigMapConfig>)
             .GetMethod("ConvertToDotNetObject", BindingFlags.NonPublic | BindingFlags.Static)!;
 
         var objectResult = method.Invoke(null, [JObject.Parse("""{"service":{"enabled":false}}""")]);
